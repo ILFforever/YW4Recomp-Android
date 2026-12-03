@@ -1,10 +1,11 @@
 #!/bin/bash
 # Builds the YW4 Recomp Android app (arm64) without Gradle, like probe/build.sh.
+# ABI=x86_64 bash app/build.sh builds for the x86_64 emulator instead (own object folders, yw4recomp-x86_64.apk).
 #
 # Inputs (none of them in git):
 #   work/up/recomp/           the player's generated game code, made from upstream/ itself so it matches the runtime:
 #                             upstream/config.local.toml (work_dir = work/up) + `python -m recomp.translate` there
-#   work/deps/sdl3-android/   SDL 3.4.18 for Android: lib/arm64-v8a/libSDL3.so, include/, java/
+#   work/deps/sdl3-android/   SDL 3.4.18 for Android: lib/$ABI/libSDL3.so, include/, java/
 # The runtime is upstream/ (the main repo as a submodule, branch android).
 #
 # The APK contains code derived from the player's own game: it is for that player's own device only. Never upload it.
@@ -25,14 +26,22 @@ B="$SDK/build-tools/35.0.0"
 JAR="$SDK/platforms/android-35/android.jar"
 export JAVA_HOME="${JAVA_HOME:-C:/Program Files/Android/Android Studio/jbr}"
 SDL="$W/deps/sdl3-android"
-OUT="$W/build/app"
-OBJ="$W/build/obj-runtime"
+ABI="${ABI:-arm64-v8a}"
 CC="$T/clang.exe"
-TARGET=(--target=aarch64-linux-android29 -march=armv8.2-a)
+if [ "$ABI" = "x86_64" ]; then  # the emulator: SSE4.2 like the PC build's baseline
+    TARGET=(--target=x86_64-linux-android29 -msse4.2)
+    SUF="-x86_64"; LIBCXX=x86_64-linux-android
+else
+    TARGET=(--target=aarch64-linux-android29 -march=armv8.2-a)
+    SUF=""; LIBCXX=aarch64-linux-android
+fi
+OUT="$W/build/app$SUF"
+OBJ="$W/build/obj-runtime$SUF"
+GAMEOBJ_DIR="$W/build/obj-game$SUF"
 CFLAGS=(-std=c11 -O2 -ffp-contract=off -D_GNU_SOURCE -Wall -Wno-unused-label -fPIC)
 INC=(-I"$UP/runtime/include" -I"$GEN/recomp" -I"$UP/third_party/vulkan/include" -I"$UP/third_party/stb" -I"$SDL/include")
 
-mkdir -p "$OUT/lib/arm64-v8a" "$OBJ/musl" "$OUT/classes" "$OUT/dex" "$W/build/obj-game"
+mkdir -p "$OUT/lib/$ABI" "$OBJ/musl" "$OUT/classes" "$OUT/dex" "$GAMEOBJ_DIR"
 [ -f "$GEN/recomp/image_info.c" ] || { echo "no generated game code in $GEN/recomp: run python -m recomp.translate in upstream/" >&2; exit 1; }
 
 # 0. the small generated sources recomp.build makes (version, the DLC table, the shortcut wheel's icons)
@@ -79,25 +88,25 @@ echo "musl: $n file(s) compiled"
 
 # 3. the game code (work/up/recomp/*.c), 4 at a time: the biggest file takes ~200 s and ~1 GB
 export CC GEN
-export TARGET_S="${TARGET[*]}" UPINC="$UP/runtime/include" GAMEOBJ="$W/build/obj-game"
+export TARGET_S="${TARGET[*]}" UPINC="$UP/runtime/include" GAMEOBJ="$GAMEOBJ_DIR"
 ls "$GEN"/recomp/*.c | xargs -P 4 -I{} bash -c '
     src="{}"; o="$GAMEOBJ/$(basename "$src" .c).o"
     if [ ! -f "$o" ] || [ "$src" -nt "$o" ]; then
         "$CC" $TARGET_S -c -fPIC -std=c11 -O2 -ffp-contract=off -D_GNU_SOURCE -Wall -Wno-unused-label \
             -I"$UPINC" -I"$GEN/recomp" "$src" -o "$o" || { echo "FAILED $src" >&2; exit 255; }
     fi'
-echo "game code: $(ls "$W"/build/obj-game/*.o | wc -l) object(s)"
+echo "game code: $(ls "$GAMEOBJ_DIR"/*.o | wc -l) object(s)"
 
 # 4. link libmain.so: the runtime, musl, the game code. SDL loads it and calls SDL_main (android_main.c).
-GAME_OBJS=$(ls "$W"/build/obj-game/*.o | wc -l)
+GAME_OBJS=$(ls "$GAMEOBJ_DIR"/*.o | wc -l)
 [ "$GAME_OBJS" -gt 0 ] || { echo "no game objects in work/build/obj-game" >&2; exit 1; }
 RSP="$OUT/link.rsp"
-{ ls "$OBJ"/*.o "$OBJ"/musl/*.o "$W"/build/obj-game/*.o | sed 's/.*/"&"/'; } > "$RSP"
-"$CC" "${TARGET[@]}" -shared -o "$OUT/lib/arm64-v8a/libmain.so" @"$RSP" \
-    -L"$SDL/lib/arm64-v8a" -lSDL3 -llog -landroid -lm -ldl -Wl,--no-undefined -Wl,-z,max-page-size=16384
-cp "$SDL/lib/arm64-v8a/libSDL3.so" "$OUT/lib/arm64-v8a/"
-cp "$T/../sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/lib/arm64-v8a/" 2>/dev/null || true
-echo "linked libmain.so ($(du -h "$OUT/lib/arm64-v8a/libmain.so" | cut -f1)) from $GAME_OBJS game objects"
+{ ls "$OBJ"/*.o "$OBJ"/musl/*.o "$GAMEOBJ_DIR"/*.o | sed 's/.*/"&"/'; } > "$RSP"
+"$CC" "${TARGET[@]}" -shared -o "$OUT/lib/$ABI/libmain.so" @"$RSP" \
+    -L"$SDL/lib/$ABI" -lSDL3 -llog -landroid -lm -ldl -Wl,--no-undefined -Wl,-z,max-page-size=16384
+cp "$SDL/lib/$ABI/libSDL3.so" "$OUT/lib/$ABI/"
+cp "$T/../sysroot/usr/lib/$LIBCXX/libc++_shared.so" "$OUT/lib/$ABI/" 2>/dev/null || true
+echo "linked libmain.so ($(du -h "$OUT/lib/$ABI/libmain.so" | cut -f1)) from $GAME_OBJS game objects"
 
 # 5. Java: SDL's glue (org.libsdl.app, unchanged) and ours (the activity, the touch controls)
 find "$SDL/java" "$HERE/java" -name '*.java' | sed 's/.*/"&"/' > "$OUT/java.list"  # SDL's glue + ours
@@ -109,11 +118,11 @@ find "$SDL/java" "$HERE/java" -name '*.java' | sed 's/.*/"&"/' > "$OUT/java.list
 (cd "$OUT" && python -c "
 import zipfile, os
 z = zipfile.ZipFile('base.apk', 'a', zipfile.ZIP_DEFLATED)
-for f in sorted(os.listdir('lib/arm64-v8a')):
-    z.write('lib/arm64-v8a/' + f)
+for f in sorted(os.listdir('lib/$ABI')):
+    z.write('lib/$ABI/' + f)
 z.write('dex/classes.dex', 'classes.dex')
 z.close()")
 "$B/zipalign.exe" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
 "$B/apksigner.bat" sign --ks "$USERPROFILE/.android/debug.keystore" --ks-pass pass:android \
-    --ks-key-alias androiddebugkey --out "$OUT/yw4recomp.apk" "$OUT/aligned.apk" 2>/dev/null
-ls -la "$OUT/yw4recomp.apk"
+    --ks-key-alias androiddebugkey --out "$OUT/yw4recomp$SUF.apk" "$OUT/aligned.apk" 2>/dev/null
+ls -la "$OUT/yw4recomp$SUF.apk"
