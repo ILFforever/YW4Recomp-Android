@@ -45,6 +45,7 @@ while [ $t -lt "$SECS" ]; do
     fi
     [ $fin -lt 0 ] && echo "$log" | grep -q "replay: finished" && fin=$t && echo "in the world at ${t}s"
     if [ $fin -ge 0 ] && [ $t -ge $((fin + ${AFTER:-15})) ]; then
+        "$ADB" "${S[@]}" shell cmd statusbar collapse >/dev/null 2>&1; sleep 1
         "$ADB" "${S[@]}" exec-out screencap -p > "$OUT/shot.png"; n=1; echo "ran ${AFTER:-15}s in the world: OK"; break
     fi
 done
