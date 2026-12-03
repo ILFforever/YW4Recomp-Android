@@ -232,10 +232,10 @@ static void speed(const char *what, void *p, uint64_t size) {
     (void)sum;
 }
 
-static VkBuffer make_buffer(VkExternalMemoryHandleTypeFlags ht) {
+static VkBuffer make_buffer_sized(VkExternalMemoryHandleTypeFlags ht, uint64_t size) {
     VkExternalMemoryBufferCreateInfo ebi = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = ht};
     VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = ht ? &ebi : NULL,
-                              .size = TEST_SIZE,
+                              .size = size,
                               .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
@@ -244,6 +244,8 @@ static VkBuffer make_buffer(VkExternalMemoryHandleTypeFlags ht) {
     if (r != VK_SUCCESS) out("    vkCreateBuffer failed: %d", r);
     return r == VK_SUCCESS ? buf : VK_NULL_HANDLE;
 }
+
+static VkBuffer make_buffer(VkExternalMemoryHandleTypeFlags ht) { return make_buffer_sized(ht, TEST_SIZE); }
 
 /* After a mapping is at the target: round trip (then again with sync if it failed and there is a dma-buf), speed. */
 static int check_at(const char *name, VkBuffer buf, void *at, int dmabuf_fd) {
@@ -530,19 +532,138 @@ static void try_ahb_lock(void) {
     AHardwareBuffer_release(ahb);
 }
 
-/* The game's pools are up to 1.4 GB: how big can one allocation be? */
-static void big_alloc(void) {
+/* v6 size ladder. The game's pools are up to 1.4 GB and v5.1's 1 GiB AHardwareBuffer crashed the app, so: the
+ * biggest chunk each working way gives. Every size is its own crash-journal step. A size passes when the memory is
+ * allocated, mapped at a fixed address (touched at both ends) and accepted by Vulkan as a buffer of the full size. */
+#define SIZE_TARGET 0x2000000000ull /* "moved lower" window, 0x2000000000: room for 2 GiB */
+static uint64_t best_ahb, best_opaque;
+
+static int touch_ends(void *at, uint64_t size) {
+    volatile uint8_t *b = (volatile uint8_t *)at;
+    b[0] = 0xA5;
+    b[size - 1] = 0x5A;
+    return b[0] == 0xA5 && b[size - 1] == 0x5A;
+}
+
+static void size_ahb(uint64_t size) {
+    AHardwareBuffer_Desc d = {.width = (uint32_t)size, .height = 1, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_BLOB,
+                              .usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                                       AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER};
+    AHardwareBuffer *ahb = NULL;
+    double t0 = now();
+    int e = AHardwareBuffer_allocate(&d, &ahb);
+    if (e) {
+        out("    AHardwareBuffer %" PRIu64 " MiB: allocate FAILED (%d)", size >> 20, e);
+        return;
+    }
+    double t1 = now();
+    int fds[16], nfd = ahb_fds(ahb, fds, 16), ok = 0;
+    if (nfd) {
+        void *at = mmap((void *)(uintptr_t)SIZE_TARGET, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fds[0], 0);
+        if (at == MAP_FAILED) {
+            out("    AHardwareBuffer %" PRIu64 " MiB: mmap FAILED: %s", size >> 20, strerror(errno));
+        } else {
+            ok = touch_ends(at, size);
+            munmap(at, size);
+        }
+    }
+    for (int i = 0; i < nfd; i++) close(fds[i]);
+    VkAndroidHardwareBufferPropertiesANDROID pr = {.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
+    int vk_ok = 0;
+    if (ok && get_ahb_props && get_ahb_props(dev, ahb, &pr) == VK_SUCCESS) {
+        VkBuffer buf = make_buffer_sized(VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID, size);
+        int type = -1;
+        for (uint32_t i = 0; i < mp.memoryTypeCount && type < 0; i++)
+            if (pr.memoryTypeBits & (1u << i)) type = (int)i;
+        if (buf && type >= 0) {
+            VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
+            VkImportAndroidHardwareBufferInfoANDROID imp = {
+                .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, .pNext = &ded, .buffer = ahb};
+            VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp,
+                                        .allocationSize = pr.allocationSize, .memoryTypeIndex = (uint32_t)type};
+            VkDeviceMemory mem;
+            if (vkAllocateMemory(dev, &mai, NULL, &mem) == VK_SUCCESS) {
+                vk_ok = vkBindBufferMemory(dev, buf, mem, 0) == VK_SUCCESS;
+                vkDestroyBuffer(dev, buf, NULL), buf = VK_NULL_HANDLE;
+                vkFreeMemory(dev, mem, NULL);
+            }
+        }
+        if (buf) vkDestroyBuffer(dev, buf, NULL);
+    }
+    AHardwareBuffer_release(ahb);
+    out("    AHardwareBuffer %" PRIu64 " MiB: allocate %.0f ms, mapped %s, Vulkan buffer %s", size >> 20,
+        (t1 - t0) * 1e3, ok ? "OK" : "FAILED", vk_ok ? "OK" : "FAILED");
+    if (ok && vk_ok && size > best_ahb) best_ahb = size;
+}
+
+static void size_opaque(uint64_t size) {
+    VkExternalMemoryHandleTypeFlagBits ht = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    VkBuffer buf = make_buffer_sized(ht, size);
+    if (!buf) return;
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(dev, buf, &mr);
+    int type = pick_type(mr.memoryTypeBits, 0);
+    if (type < 0) type = pick_type(mr.memoryTypeBits, 1);
+    int ok = 0;
+    double t0 = now(), t1 = t0;
+    if (type >= 0) {
+        VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
+        VkExportMemoryAllocateInfo exp = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded, .handleTypes = ht};
+        VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &exp,
+                                    .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)type};
+        VkDeviceMemory mem;
+        VkResult r = vkAllocateMemory(dev, &mai, NULL, &mem);
+        t1 = now();
+        if (r != VK_SUCCESS) {
+            out("    opaque fd %" PRIu64 " MiB: allocate FAILED (%d)", size >> 20, r);
+        } else {
+            vkBindBufferMemory(dev, buf, mem, 0);
+            int fd = -1;
+            VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem, .handleType = ht};
+            if (get_fd && get_fd(dev, &gi, &fd) == VK_SUCCESS) {
+                void *at = mmap((void *)(uintptr_t)SIZE_TARGET, mr.size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+                if (at != MAP_FAILED) {
+                    ok = touch_ends(at, size);
+                    munmap(at, mr.size);
+                } else {
+                    out("    opaque fd %" PRIu64 " MiB: mmap FAILED: %s", size >> 20, strerror(errno));
+                }
+                close(fd);
+            } else {
+                out("    opaque fd %" PRIu64 " MiB: export FAILED", size >> 20);
+            }
+            vkDestroyBuffer(dev, buf, NULL), buf = VK_NULL_HANDLE;
+            vkFreeMemory(dev, mem, NULL);
+        }
+    }
+    if (buf) vkDestroyBuffer(dev, buf, NULL);
+    out("    opaque fd %" PRIu64 " MiB: allocate %.0f ms, mapped %s", size >> 20, (t1 - t0) * 1e3, ok ? "OK" : "FAILED");
+    if (ok && size > best_opaque) best_opaque = size;
+}
+
+static void size_ladder(void) {
     VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
     vkGetPhysicalDeviceProperties2(gpu, &p2);
-    out("  max single Vulkan allocation: %" PRIu64 " MiB", (uint64_t)(m3.maxMemoryAllocationSize >> 20));
-    AHardwareBuffer *ahb = ahb_alloc(1024ull << 20);
-    out("  one 1 GiB AHardwareBuffer: %s", ahb ? "OK" : "FAILED");
-    if (ahb) AHardwareBuffer_release(ahb);
+    out("  -- size ladder (v6): biggest single chunk --");
+    out("    driver's max single Vulkan allocation: %" PRIu64 " MiB", (uint64_t)(m3.maxMemoryAllocationSize >> 20));
+    mmap((void *)(uintptr_t)SIZE_TARGET, 2ull << 30, PROT_NONE,
+         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    static const uint32_t mib[] = {128, 256, 384, 512, 768, 1024};
+    char name[64];
+    for (unsigned i = 0; i < sizeof mib / sizeof mib[0]; i++) {
+        snprintf(name, sizeof name, "size AHardwareBuffer %u MiB", mib[i]);
+        if (has_ahb && step_begin(name)) size_ahb((uint64_t)mib[i] << 20), step_end(name);
+    }
+    for (unsigned i = 0; i < sizeof mib / sizeof mib[0]; i++) {
+        snprintf(name, sizeof name, "size opaque fd %u MiB", mib[i]);
+        if (has_fd && step_begin(name)) size_opaque((uint64_t)mib[i] << 20), step_end(name);
+    }
+    munmap((void *)(uintptr_t)SIZE_TARGET, 2ull << 30);
 }
 
 void share_probe(void) {
-    out("=== GPU memory at a fixed address (v5) ===");
+    out("=== GPU memory at a fixed address (v6) ===");
     snprintf(share_summary, sizeof share_summary, "no Vulkan");
     if (!step_begin("Vulkan setup for memory tests")) {
         snprintf(share_summary, sizeof share_summary, "not tested (Vulkan setup crashed before)");
@@ -575,10 +696,11 @@ void share_probe(void) {
     if (step_begin("2c opaque fd cached")) try_opaque(1), step_end("2c opaque fd cached");
     if (step_begin("2u opaque fd uncached")) try_opaque(0), step_end("2u opaque fd uncached");
     if (step_begin("3 AHardwareBuffer fd")) try_ahb_fd(), step_end("3 AHardwareBuffer fd");
-    if (step_begin("big allocations")) big_alloc(), step_end("big allocations");
     if (step_begin("4 AHardwareBuffer lock+mremap")) try_ahb_lock(), step_end("4 AHardwareBuffer lock+mremap");
     munmap((void *)(uintptr_t)TARGET_BASE, (uint64_t)NSLOTS << 30);
-    snprintf(share_summary, sizeof share_summary, "%s", ok_list[0] ? ok_list : "NONE worked");
+    size_ladder();
+    snprintf(share_summary, sizeof share_summary, "%s | biggest chunk: AHardwareBuffer %" PRIu64 " MiB, opaque fd %" PRIu64
+             " MiB", ok_list[0] ? ok_list : "NONE worked", best_ahb >> 20, best_opaque >> 20);
     vkDestroyCommandPool(dev, cpool, NULL);
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(inst, NULL);

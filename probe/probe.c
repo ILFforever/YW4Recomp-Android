@@ -254,7 +254,7 @@ JNIEXPORT jstring JNICALL Java_dev_yw4recomp_probe_Main_run(JNIEnv *env, jclass 
     if (step_begin("memory layout")) probe("app process: screen open"), step_end("memory layout");
     if (step_begin("GPU features")) gpu_probe(), step_end("GPU features");
     share_probe();
-    out("PROBE DONE (v5.1)");
+    out("PROBE DONE (v6)");
     out("VERDICT memory: today's layout %s | 24 GiB trimmed %s | moved lower %s", verdict_now ? "FITS" : "CLASHES",
         verdict_trim ? "FITS" : "CLASHES", verdict_low ? "FITS" : "CLASHES");
     if (gpu_missing_must) out("VERDICT GPU: missing %s", gpu_summary);
