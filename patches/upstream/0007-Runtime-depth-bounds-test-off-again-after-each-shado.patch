@@ -1,0 +1,35 @@
+From 3b605770f8b6d3bc49cf1f097cfe3922d61072da Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 17:05:46 +0700
+Subject: [PATCH 7/7] Runtime: depth bounds test off again after each shadow
+ pipeline bind (Adreno GPU reset outdoors)
+
+The Adreno 740 driver reset the GPU every frame outdoors with our shadow pass. Narrowed on the phone:
+any draw of ours hung (one triangle from a buffer of ours too), none did with the draw calls left out,
+and setting the depth bounds test off before the draws (nothing ever turns it on) fixed it alone.
+Our pass and mask now play outdoors at 30 frames/s on the phone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/gpu_shadow.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/runtime/src/gpu_shadow.c b/runtime/src/gpu_shadow.c
+index 1ea63e2..d6ec2b9 100644
+--- a/runtime/src/gpu_shadow.c
++++ b/runtime/src/gpu_shadow.c
+@@ -549,6 +549,11 @@ static void draw_pass(VkCommandBuffer cb, GpuState *s, const ShadowPass *p) {
+         if (pipe != bound) {
+             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+             if (bound == VK_NULL_HANDLE) gpu_dynamic_state(cb, s, depth, w, h);
++            /* The depth bounds test off again after each of our pipelines is bound, though nothing turns it on: the
++             * Adreno 740 driver (Qualcomm 11/28/25) otherwise lost it with our shadow pipelines and reset the GPU
++             * every frame outdoors (2026-12-03, narrowed on the phone: any draw of ours hung, even one triangle
++             * from a buffer of ours; this call alone fixed it; validation on PC is clean either way). One state call per pipeline change. */
++            vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
+             bound = pipe;
+             cull = front = -1;
+         }
+-- 
+2.54.0.windows.1
+

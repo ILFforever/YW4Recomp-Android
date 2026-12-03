@@ -1,0 +1,104 @@
+From a59a5f2b6f191a1432cf424558b62fbba7e6e918 Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 15:41:03 +0700
+Subject: [PATCH 6/7] Runtime: YW4_SHADOW_LEAVE_OUT drops kinds of caster from
+ our shadow pass; per-kind counts in the skip log
+
+For the Adreno 740 hang with our shadow pass outdoors (work/tasks/stages-out-of-range-read.md): one
+phone run per kind tells which draw the driver chokes on. Vulkan validation on PC (outdoor late-game save,
+our pass and mask, occlusion draws always made as on Adreno, robust access off) reports nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/debugging.md        |  1 +
+ runtime/src/gpu_shadow.c | 41 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 42 insertions(+)
+
+diff --git a/docs/debugging.md b/docs/debugging.md
+index a67fc7e..e3aaab5 100644
+--- a/docs/debugging.md
++++ b/docs/debugging.md
+@@ -73,6 +73,7 @@ line then says WARNING.
+ | `YW4_SHADOW_REFRESH=<frames>` | Tests (default 0, off): after a stretch without shadow layers (a menu), the game draws every shadow caster itself for this many frames, as from 2026-11-03 until the cause was found: the cut-out casters' sampler id named a slot of the game's sampler ring that the menu had refilled (now the sampler settings are learned with the caster). The log says which frames (`shadows: refresh after a N-frame gap`) |
+ | `YW4_SHADOW_KEEP_SAMPLER=0` | Tests: cut-out shadow casters read their texture with the sampler the handle's slot names at draw time, not the settings learned from the game's draw (the old behaviour: leaves and grass alpha-tested away for ~20 frames after closing a menu) |
+ | `YW4_SHADOW_HANDLE_LOG=1` `YW4_SHADOW_SKIP_LOG=<from>-<to>` `YW4_SHADOW_NO_ALPHA=1` | Shadow diagnostics: a game draw teaching a cut-out caster another texture handle (frame, object, old and new handle); per layer in those GPU frames, our draws and the ones skipped by reason, with the first cut-out draw's sampler; cut-out casters drawn solid (no alpha test), to tell a wrong shape from a wrong alpha read |
++| `YW4_SHADOW_LEAVE_OUT=<kind>[,<kind>...]` | Tests: our shadow pass leaves these casters out (no shadow from them), to find which kind of draw a GPU driver chokes on (the Adreno 740 resets its GPU every frame outdoors with our pass, 2026-12-03). Kinds: `static`, `cutout`, `skinned`, `skinned4`, `inst`, `inst_cutout`, `inst_fade`, `inst_fade_cutout`, `wind`; `all` leaves every draw out (the pass still clears its shadow map). The log says which (`yw4: shadows: our pass leaves out: ...`) (`runtime/src/gpu_shadow.c`) |
+ | `YW4_SHADOW_EARLY_PASS=0` | Tests: the old order. By default, when the game moves to another depth target while our shadow pass for the open layer still waits, the pass goes in first (`shadow_before_targets`, `runtime/src/shadow.c`): in cutscenes the game copies each finished layer into a second map (one full-screen draw) before the next layer starts, and the characters read that copy; queued later, our casters were missing from it and the characters were lit (the cutscene flicker of 2026-11-01, found 2026-11-04 with the shadow A/B) |
+ | `YW4_BONES=game` / `check` | Skeleton matrices by the game's recompiled code instead of ours, for A/B timing; `check` runs both, compares every float and logs `yw4: bones:` summaries and any `MISMATCH` ([decision 0036](decisions/0036-native-bone-matrices.md)). Default: ours |
+ | `YW4_GBUFFER=check` | Our G-buffer pass ([decision 0026](decisions/0026-gbuffer-pass.md)), step 1: compares what it would use with the game's G-buffer draws (buffers, matrices) and logs a summary every 300 frames; nothing is drawn |
+diff --git a/runtime/src/gpu_shadow.c b/runtime/src/gpu_shadow.c
+index 245bd2e..1ea63e2 100644
+--- a/runtime/src/gpu_shadow.c
++++ b/runtime/src/gpu_shadow.c
+@@ -67,6 +67,36 @@ enum {
+  * only the threshold (their matrices come per copy); wind-swayed ones projection x view, the
+  * threshold and their header's index in the copies ring. */
+ static const uint32_t push_size[KINDS] = {64, 68, 64, 64, 4, 4, 4, 4, 72};
++/* YW4_SHADOW_LEAVE_OUT=<kind>[,<kind>...] (tests): our pass leaves these casters out (no shadow from them), to find
++ * which kind of draw a driver chokes on (the Adreno 740 resets its GPU every frame outdoors with our pass,
++ * 2026-12-03). Kinds: static, cutout, skinned, skinned4, inst, inst_cutout, inst_fade, inst_fade_cutout, wind;
++ * `all` leaves every draw out (the pass still binds and clears its shadow map). */
++static const char *const kind_name[] = {"static", "cutout", "skinned", "skinned4", "inst", "inst_cutout",
++                                        "inst_fade", "inst_fade_cutout", "wind"};
++static uint32_t left_out_kinds(void) {
++    static int read;
++    static uint32_t mask;
++    if (!read) {
++        read = 1;
++        const char *e = getenv("YW4_SHADOW_LEAVE_OUT");
++        char buf[256];
++        snprintf(buf, sizeof buf, "%s", e ? e : "");
++        for (char *t = strtok(buf, ", "); t; t = strtok(NULL, ", ")) {
++            int k = 0;
++            while (k < KINDS && strcmp(t, kind_name[k])) k++;
++            if (!strcmp(t, "all")) mask = (1u << KINDS) - 1;
++            else if (k < KINDS) mask |= 1u << k;
++            else fprintf(stderr, "yw4: shadows: YW4_SHADOW_LEAVE_OUT: no kind \"%s\"\n", t);
++        }
++        if (mask) {
++            fprintf(stderr, "yw4: shadows: our pass leaves out:");
++            for (int k = 0; k < KINDS; k++)
++                if (mask & 1u << k) fprintf(stderr, " %s", kind_name[k]);
++            fputc('\n', stderr);
++        }
++    }
++    return mask;
++}
+ static int kind_instanced(int kind) { return kind >= KIND_INST; }
+ static int kind_skinned(int kind) { return kind == KIND_SKINNED || kind == KIND_SKINNED4; }
+ /* kinds with three vertex bindings (the same vertices, at the second and third attributes' offsets) */
+@@ -460,6 +490,7 @@ static void draw_pass(VkCommandBuffer cb, GpuState *s, const ShadowPass *p) {
+     int cull = -1, front = -1;
+     long skipped = 0;
+     long skip_why[7] = {0};  /* 1 vertices, 2 indices, 3 cut-out texture, 4 skin layout, 5 dither, 6 wind textures */
++    long by_kind[KINDS] = {0};  /* draws per kind, for YW4_SHADOW_SKIP_LOG */
+     /* YW4_AB_SELFTEST=1: leave out every second draw of ours, a fault the same-frame A/B must report (checks the tool) */
+     static int selftest = -1;
+     if (selftest < 0) selftest = getenv("YW4_AB_SELFTEST") && atoi(getenv("YW4_AB_SELFTEST")) > 0;
+@@ -503,6 +534,12 @@ static void draw_pass(VkCommandBuffer cb, GpuState *s, const ShadowPass *p) {
+                                                 : (d->texture ? KIND_INST_CUTOUT : KIND_INST))
+                    : d->texture    ? KIND_CUTOUT
+                                    : KIND_STATIC;
++        by_kind[kind]++;
++        if (left_out_kinds() & 1u << kind) {  /* YW4_SHADOW_LEAVE_OUT: tests, which kind a driver chokes on */
++            skipped++;
++            draw_skipped(d, 0);
++            continue;
++        }
+         if (kind_skinned(kind) && !pal.buf) {  /* can't happen: the gather made the ring */
+             skipped++;
+             draw_skipped(d, 0);
+@@ -569,6 +606,10 @@ static void draw_pass(VkCommandBuffer cb, GpuState *s, const ShadowPass *p) {
+                     "cut-out texture %ld, skin %ld, dither %ld, wind %ld); texture pool %p\n", f, p->depth_layer, p->n,
+                     skipped, skip_why[1], skip_why[2], skip_why[3], skip_why[4], skip_why[5], skip_why[6],
+                     (const void *)s->tex_pool);
++            fprintf(stderr, "yw4: shadowskip: frame %" PRIu64 " layer %u: by kind:", f, p->depth_layer);
++            for (int k = 0; k < KINDS; k++)
++                if (by_kind[k]) fprintf(stderr, " %s %ld", kind_name[k], by_kind[k]);
++            fputc('\n', stderr);
+             /* the first cut-out draw's sampler, as the bound sampler pool names it */
+             for (uint32_t i = 0; i < p->n; i++) {
+                 if (!p->d[i].texture) continue;
+-- 
+2.54.0.windows.1
+

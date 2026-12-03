@@ -1,0 +1,385 @@
+From 92f37fb5a726e7d342e06227830c6ceaa9699f50 Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 11:44:42 +0700
+Subject: [PATCH 1/7] Runtime: build for Android arm64 (movable guest window,
+ portable bone math, unwinder backtrace)
+
+- yw4load.h: one base, YW4_GUEST_BASE, places the whole 32 GiB guest window.
+  PC keeps 0x7000000000 (same values as before). Android defaults to
+  0x1000000000: on 39-bit arm64 phones Android's own libraries sit in the top of
+  0x70..-0x78.. (YW4Recomp-Android probe). Module preferred bases move with it
+  (YW4_GUEST_SHIFT in the loader); literal 0x7000000000-0x7800000000 checks in
+  ai_trace, dispatch, gbuffer, trace_drawlist and hle_os's heap use the macros.
+  The game's code doesn't hard-code these addresses.
+- bones.c: four-float math through small macros: SSE on x86 (unchanged calls),
+  the compiler's vector type elsewhere (NEON on arm64). The NaN fix-up is a
+  no-op on ARM, which already makes ARM's default NaN.
+- host.c: Android before API 33 has no backtrace(); it gets the same list
+  from _Unwind_Backtrace.
+
+All runtime/src/*.c compile (-fsyntax-only) for aarch64-linux-android29 and
+x86_64-linux-android29 with NDK r30. ui.c's #embed needs clang 19+ (NDK r30
+has clang 21). Not yet built or run on PC.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/include/yw4load.h    | 33 +++++++++++++------
+ runtime/src/ai_trace.c       |  4 +--
+ runtime/src/bones.c          | 62 ++++++++++++++++++++++++++----------
+ runtime/src/dispatch.c       |  7 ++--
+ runtime/src/gbuffer.c        |  4 +--
+ runtime/src/hle_os.c         |  2 +-
+ runtime/src/host.c           | 22 ++++++++++++-
+ runtime/src/loader.c         |  4 +--
+ runtime/src/main.c           |  3 +-
+ runtime/src/trace_drawlist.c |  3 +-
+ 10 files changed, 104 insertions(+), 40 deletions(-)
+
+diff --git a/runtime/include/yw4load.h b/runtime/include/yw4load.h
+index 101c5a1..83f9e8f 100644
+--- a/runtime/include/yw4load.h
++++ b/runtime/include/yw4load.h
+@@ -61,20 +61,33 @@ extern const size_t yw4_nguest_symbols;
+ uint64_t yw4_guest_symbol(const char *name);
+ 
+ /* Runtime: the guest address space (decision 0014), all inside the 39-bit space games may
+- * assume. The kernel reports these regions through svcGetInfo. */
+-#define YW4_GUEST_LO 0x7000000000ull
+-#define YW4_GUEST_HI 0x7800000000ull
+-#define YW4_STACK_BASE 0x7000000000ull      /* guest stacks */
++ * assume. The kernel reports these regions through svcGetInfo.
++ *
++ * One base moves all of it. PC: 0x7000000000, the Switch's own layout. Android: 0x1000000000, because on 39-bit
++ * arm64 phones Android's own libraries sit in the top of 0x70..-0x78.. (from ~0x7772000000 on a Snapdragon 8 Gen 2;
++ * the YW4Recomp-Android probe found 0x1000000000 + 32 GiB free on every run). The game's code doesn't hard-code
++ * these addresses: it asks the kernel, and module bases come from the loader (YW4_GUEST_SHIFT). */
++#ifndef YW4_GUEST_BASE
++#if defined(__ANDROID__)
++#define YW4_GUEST_BASE 0x1000000000ull
++#else
++#define YW4_GUEST_BASE 0x7000000000ull
++#endif
++#endif
++#define YW4_GUEST_SHIFT (YW4_GUEST_BASE - 0x7000000000ull) /* added to the module table's preferred bases */
++#define YW4_GUEST_LO YW4_GUEST_BASE
++#define YW4_GUEST_HI (YW4_GUEST_BASE + 0x0800000000ull)
++#define YW4_STACK_BASE (YW4_GUEST_BASE + 0x0000000000ull)   /* guest stacks */
+ #define YW4_STACK_SIZE 0x0040000000ull
+-#define YW4_TLR_BASE 0x7040000000ull        /* thread-local regions (TPIDRRO_EL0) */
+-#define YW4_TLR_SIZE 0x0000100000ull        /* 256 threads * 4 KiB */
+-#define YW4_HOST_FN_BASE 0x7080000000ull    /* guest addresses of host callbacks */
+-#define YW4_HEAP_BASE 0x7200000000ull       /* svcSetHeapSize: reserved, committed as it grows */
++#define YW4_TLR_BASE (YW4_GUEST_BASE + 0x0040000000ull)     /* thread-local regions (TPIDRRO_EL0) */
++#define YW4_TLR_SIZE 0x0000100000ull                        /* 256 threads * 4 KiB */
++#define YW4_HOST_FN_BASE (YW4_GUEST_BASE + 0x0080000000ull) /* guest addresses of host callbacks */
++#define YW4_HEAP_BASE (YW4_GUEST_BASE + 0x0200000000ull)    /* svcSetHeapSize: reserved, committed as it grows */
+ #define YW4_HEAP_SIZE 0x0180000000ull
+-#define YW4_ALIAS_BASE 0x7400000000ull      /* svcMapMemory targets */
++#define YW4_ALIAS_BASE (YW4_GUEST_BASE + 0x0400000000ull)   /* svcMapMemory targets */
+ #define YW4_ALIAS_SIZE 0x0100000000ull
+ 
+-/* Reserves the 32 GiB guest address space (0x7000000000 - 0x7800000000) early:
++/* Reserves the 32 GiB guest address space (YW4_GUEST_LO - YW4_GUEST_HI) early:
+  * heap with write tracking, thread-local regions, and all gaps between them. 0 on success. */
+ int yw4_guest_memory_init(void);
+ 
+diff --git a/runtime/src/ai_trace.c b/runtime/src/ai_trace.c
+index e095d4c..f2fbd30 100644
+--- a/runtime/src/ai_trace.c
++++ b/runtime/src/ai_trace.c
+@@ -73,7 +73,7 @@ static volatile long nrecs, batch, batch_start;
+ static volatile LONG64 last_load_ms;
+ 
+ static uint64_t peek(uint64_t p) {
+-    return p >= 0x7000000000ull && p < 0x7800000000ull && !(p & 7) ? *(const uint64_t *)(uintptr_t)p : 0;
++    return p >= YW4_GUEST_LO && p < YW4_GUEST_HI && !(p & 7) ? *(const uint64_t *)(uintptr_t)p : 0;
+ }
+ 
+ static void dump_rec(const char *what, uint64_t r) {
+@@ -106,7 +106,7 @@ static void dump_queries(CPUState *ctx) {
+         uint64_t q0 = *(const uint64_t *)(uintptr_t)e, fn = peek(e + 0x10);
+         uint32_t hash = *(const uint32_t *)(uintptr_t)(e + 8);
+         char a[48], name[64] = "";
+-        if (q0 >= 0x7000000000ull && q0 < 0x7800000000ull) {  /* a name? */
++        if (q0 >= YW4_GUEST_LO && q0 < YW4_GUEST_HI) {  /* a name? */
+             const char *c = (const char *)(uintptr_t)q0;
+             int k = 0;
+             while (k < 63 && c[k] >= 0x20 && c[k] < 0x7f) name[k] = c[k], k++;
+diff --git a/runtime/src/bones.c b/runtime/src/bones.c
+index 0c01ef8..16e52ea 100644
+--- a/runtime/src/bones.c
++++ b/runtime/src/bones.c
+@@ -29,7 +29,6 @@
+  * the same inputs, compare every float and keep the game's results (the helpers run twice).
+  * Default (native): ours.
+  */
+-#include <emmintrin.h>
+ #include <inttypes.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -80,15 +79,44 @@ static int has_nan(const float *f, int n) {
+     return 0;
+ }
+ 
+-/* NaN lanes become ARM's default NaN. */
+-static inline __m128 arm_nan(__m128 v) {
++/* Four floats at a time. x86: SSE, as before. Elsewhere (arm64: Android): the compiler's vector type, which
++ * becomes NEON. Either way one IEEE multiply or add per lane, in the order written (-ffp-contract=off: no fused
++ * multiply-add), so the results are the same. */
++#if defined(__x86_64__) || defined(_M_X64)
++#include <emmintrin.h>
++typedef __m128 v4f;
++#define V4_SET(a, b, c, d) _mm_setr_ps(a, b, c, d)
++#define V4_SPLAT(x) _mm_set1_ps(x)
++#define V4_MUL(a, b) _mm_mul_ps(a, b)
++#define V4_ADD(a, b) _mm_add_ps(a, b)
++#define V4_LOAD(p) _mm_loadu_ps(p)
++#define V4_STORE(p, v) _mm_storeu_ps(p, v)
++
++/* NaN lanes become ARM's default NaN (x86 makes a negative NaN where ARM makes 0x7FC00000). */
++static inline v4f arm_nan(v4f v) {
+     __m128 nan = _mm_cmpunord_ps(v, v);
+     return _mm_or_ps(_mm_andnot_ps(nan, v), _mm_and_ps(nan, _mm_castsi128_ps(_mm_set1_epi32(0x7FC00000))));
+ }
++#else
++typedef float v4f __attribute__((vector_size(16)));
++#define V4_SET(a, b, c, d) ((v4f){(a), (b), (c), (d)})
++#define V4_SPLAT(x) ((v4f){(x), (x), (x), (x)})
++#define V4_MUL(a, b) ((a) * (b))
++#define V4_ADD(a, b) ((a) + (b))
++static inline v4f V4_LOAD(const float *p) {
++    v4f v;
++    memcpy(&v, p, sizeof v);
++    return v;
++}
++static inline void V4_STORE(float *p, v4f v) { memcpy(p, &v, sizeof v); }
++
++/* ARM hardware already makes the default NaN for an invalid operation: nothing to fix up. */
++static inline v4f arm_nan(v4f v) { return v; }
++#endif
+ 
+ /* A local transform as a matrix: the game's quaternion -> rotation (with its lane mask on
+  * x, y, z), translation in column 3, then column c times scale c. */
+-static void local_matrix(uint64_t l, const uint32_t mask[4], __m128 r[3]) {
++static void local_matrix(uint64_t l, const uint32_t mask[4], v4f r[3]) {
+     const float *q = FP(l + 0x10), *sc = FP(l), *t = FP(l + 0x20);
+     float m[3];
+     for (int i = 0; i < 3; i++) {
+@@ -102,14 +130,14 @@ static void local_matrix(uint64_t l, const uint32_t mask[4], __m128 r[3]) {
+     float xw = ax * w, yw = ay * w, zw = az * w;
+     float xx = ax * m[0], yy = ay * m[1], zz = az * m[2];
+     float xy = ay * m[0], yz = az * m[1], zx = ax * m[2];
+-    __m128 scale = _mm_setr_ps(sc[0], sc[1], sc[2], 1.0f);
+-    r[0] = _mm_mul_ps(_mm_setr_ps(1.0f - (yy + zz), xy - zw, zx + yw, t[0]), scale);
+-    r[1] = _mm_mul_ps(_mm_setr_ps(zw + xy, 1.0f - (zz + xx), yz - xw, t[1]), scale);
+-    r[2] = _mm_mul_ps(_mm_setr_ps(zx - yw, yz + xw, 1.0f - (xx + yy), t[2]), scale);
++    v4f scale = V4_SET(sc[0], sc[1], sc[2], 1.0f);
++    r[0] = V4_MUL(V4_SET(1.0f - (yy + zz), xy - zw, zx + yw, t[0]), scale);
++    r[1] = V4_MUL(V4_SET(zw + xy, 1.0f - (zz + xx), yz - xw, t[1]), scale);
++    r[2] = V4_MUL(V4_SET(zx - yw, yz + xw, 1.0f - (xx + yy), t[2]), scale);
+ }
+ 
+-static void store_rows(uint64_t o, const __m128 r[3]) {
+-    for (int i = 0; i < 3; i++) _mm_storeu_ps(FP(o + 16 * i), arm_nan(r[i]));
++static void store_rows(uint64_t o, const v4f r[3]) {
++    for (int i = 0; i < 3; i++) V4_STORE(FP(o + 16 * i), arm_nan(r[i]));
+ }
+ 
+ /* Our version. Returns 0, having written nothing, when the game's code must do it. */
+@@ -130,11 +158,11 @@ static int native(CPUState *ctx, int second) {
+     uint64_t b = yw4_image_base;
+     uint32_t mask[4];
+     memcpy(mask, (const void *)(uintptr_t)(b + 0x5864fb0), 16);
+-    __m128 last = _mm_loadu_ps(FP(b + 0x5864f00));  /* times each parent row's column 3 */
++    v4f last = V4_LOAD(FP(b + 0x5864f00));  /* times each parent row's column 3 */
+     const float *usual = FP(b + 0x150e100);         /* the scale that needs no main+0xa77c30 */
+     int scaled_check = (second ? ctx->x[4] : arg3) & 1;
+     uint64_t sp = ctx->sp, fp = ctx->x[29];
+-    __m128 r[3];
++    v4f r[3];
+     local_matrix(loc, mask, r);
+     store_rows(out, r);
+     for (uint32_t i = 1; i < U16(U64(obj + 0x18) + 0x20); i++) {
+@@ -151,14 +179,14 @@ static int native(CPUState *ctx, int second) {
+             fn_scaled(ctx);  /* the first function passes its w3, the second whatever x3 holds */
+             if (!second) ctx->x[3] = (uint32_t)arg3;
+         } else {
+-            __m128 l[3], o[3];
++            v4f l[3], o[3];
+             local_matrix(li, mask, l);
+             for (int k = 0; k < 3; k++) {
+                 const float *row = pm + 4 * k;
+-                o[k] = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(l[0], _mm_set1_ps(row[0])),
+-                                                        _mm_mul_ps(l[1], _mm_set1_ps(row[1]))),
+-                                             _mm_mul_ps(l[2], _mm_set1_ps(row[2]))),
+-                                  _mm_mul_ps(last, _mm_set1_ps(row[3])));
++                o[k] = V4_ADD(V4_ADD(V4_ADD(V4_MUL(l[0], V4_SPLAT(row[0])),
++                                                        V4_MUL(l[1], V4_SPLAT(row[1]))),
++                                             V4_MUL(l[2], V4_SPLAT(row[2]))),
++                                  V4_MUL(last, V4_SPLAT(row[3])));
+             }
+             store_rows(oi, o);
+         }
+diff --git a/runtime/src/dispatch.c b/runtime/src/dispatch.c
+index 3ab3b37..cd33590 100644
+--- a/runtime/src/dispatch.c
++++ b/runtime/src/dispatch.c
+@@ -6,6 +6,7 @@
+ 
+ #include "host.h"
+ #include "kernel.h"
++#include "yw4load.h"
+ #include "yw4rt.h"
+ 
+ GuestFn (*yw4_lookup_hook)(uint64_t addr);
+@@ -176,7 +177,7 @@ static void trace_render_job(const CPUState *ctx, uint64_t addr) {
+     }
+     char a[48];
+     uint64_t b = ctx->x[2];
+-    unsigned kind = b >= 0x7000000000ull && b < 0x7800000000ull ? *(const uint8_t *)(uintptr_t)(b + 8) : 0xFFu;
++    unsigned kind = b >= YW4_GUEST_LO && b < YW4_GUEST_HI ? *(const uint8_t *)(uintptr_t)(b + 8) : 0xFFu;
+     fprintf(stderr, "yw4: render job t%04x %s%-14s a=%#" PRIx64 " b=%#" PRIx64 " [b+8]=%u\n",
+             (unsigned)((uintptr_t)ctx >> 4 & 0xFFFF), ret == 0x971afc ? "    " : "", yw4_describe(addr, a), ctx->x[1], b,
+             kind);
+@@ -276,11 +277,11 @@ void yw4_probe(CPUState *ctx, uint64_t addr) {
+                 if (*e == '+') p += strtoull(e + 1, &e, 16);
+                 if (*e != '*') break;
+                 e++;
+-                if (p < 0x7000000000ull || p >= 0x7800000000ull) ok = 0;
++                if (p < YW4_GUEST_LO || p >= YW4_GUEST_HI) ok = 0;
+                 p = ok ? *(const uint64_t *)(uintptr_t)p : 0;
+             }
+             unsigned size = *e == ':' ? (unsigned)strtoul(e + 1, &e, 10) : 8;
+-            if (ok && p >= 0x7000000000ull && p < 0x7800000000ull) memcpy(&v, (const void *)(uintptr_t)p, size <= 8 ? size : 8);
++            if (ok && p >= YW4_GUEST_LO && p < YW4_GUEST_HI) memcpy(&v, (const void *)(uintptr_t)p, size <= 8 ? size : 8);
+             fprintf(stderr, "       [%.*s] = %#" PRIx64 "%s\n", (int)(e - start), start, v, ok ? "" : " (bad pointer)");
+             m = *e == ',' ? e + 1 : e;
+         }
+diff --git a/runtime/src/gbuffer.c b/runtime/src/gbuffer.c
+index 19fbfbb..c926e40 100644
+--- a/runtime/src/gbuffer.c
++++ b/runtime/src/gbuffer.c
+@@ -300,7 +300,7 @@ static _Thread_local struct {
+  * An answer holds while yw4_memory_generation stays (memory was neither committed nor given back since); "not
+  * readable" holds at most a second besides. Each entry: generation << 32 | second << 2 | 1 readable, 2 not. */
+ static int readable(uint64_t addr, uint64_t size) {
+-    enum { LO = 0x7000000000ull >> 16, BLOCKS = (0x7800000000ull - 0x7000000000ull) >> 16 };
++    enum { LO = YW4_GUEST_LO >> 16, BLOCKS = (YW4_GUEST_HI - YW4_GUEST_LO) >> 16 };
+     static uint64_t known[BLOCKS];
+     uint64_t gen = (uint64_t)__atomic_load_n(&yw4_memory_generation, __ATOMIC_ACQUIRE) << 32;
+     uint64_t sec = ((uint64_t)host_now_ns() / 1000000000) & 0x3fffffff;
+@@ -320,7 +320,7 @@ static int readable(uint64_t addr, uint64_t size) {
+     }
+     return 1;
+ }
+-static int guest_ptr(uint64_t p) { return p >= 0x7000000000ull && p < 0x7800000000ull && !(p & 7); }
++static int guest_ptr(uint64_t p) { return p >= YW4_GUEST_LO && p < YW4_GUEST_HI && !(p & 7); }
+ 
+ /* Where the world matrix of a mismatching draw came from: per call site, a stack slot of the
+  * model renderer holding a pointer whose +0 or +0x40 is the world the game put in constants 2. */
+diff --git a/runtime/src/hle_os.c b/runtime/src/hle_os.c
+index d31e54e..67a5138 100644
+--- a/runtime/src/hle_os.c
++++ b/runtime/src/hle_os.c
+@@ -11,7 +11,7 @@
+ #include "hle.h"
+ #include "yw4load.h"
+ 
+-#define HEAP_BASE 0x7200000000ull  /* just above main (0x7100000000): inside the 39-bit space */
++#define HEAP_BASE YW4_HEAP_BASE  /* the same place as the kernel's heap (yw4load.h) */
+ #define BLOCK_UNIT 0x200000ull     /* nn::os::MemoryBlockUnitSize, 2 MiB */
+ 
+ /* What a game sees on a retail 4 GiB Switch: the application pool of the 4 GiB memory
+diff --git a/runtime/src/host.c b/runtime/src/host.c
+index ba8a575..056c03f 100644
+--- a/runtime/src/host.c
++++ b/runtime/src/host.c
+@@ -585,7 +585,27 @@ void host_yield(void) { sched_yield(); }
+ 
+ static void (*crash_report)(const char *, uint64_t, uint64_t);
+ 
+-#if defined(__has_include) && __has_include(<execinfo.h>)
++#if defined(__ANDROID__) && __ANDROID_API__ < 33
++/* Android has backtrace() only from API 33 (Android 13); older ones get the same list from the unwinder every
++ * Android has (libunwind through <unwind.h>). */
++#include <unwind.h>
++struct bt_state {
++    void **buf;
++    int n, max;
++};
++static _Unwind_Reason_Code bt_step(struct _Unwind_Context *c, void *arg) {
++    struct bt_state *s = arg;
++    uintptr_t pc = _Unwind_GetIP(c);
++    if (pc && s->n < s->max) s->buf[s->n++] = (void *)pc;
++    return s->n < s->max ? _URC_NO_REASON : _URC_END_OF_STACK;
++}
++static int backtrace(void **buf, int max) {
++    struct bt_state s = {buf, 0, max};
++    _Unwind_Backtrace(bt_step, &s);
++    return s.n;
++}
++#define HAVE_BACKTRACE 1
++#elif defined(__has_include) && __has_include(<execinfo.h>)
+ #include <execinfo.h>
+ #define HAVE_BACKTRACE 1
+ #endif
+diff --git a/runtime/src/loader.c b/runtime/src/loader.c
+index a497f3b..9a9c1f5 100644
+--- a/runtime/src/loader.c
++++ b/runtime/src/loader.c
+@@ -270,7 +270,7 @@ static int load_one(const Yw4Module *m, const char *dir) {
+         free(file);
+         return 1;
+     }
+-    uint8_t *base = yw4_reserve(m->preferred_base, (size_t)m->mem_size);
++    uint8_t *base = yw4_reserve(m->preferred_base + YW4_GUEST_SHIFT, (size_t)m->mem_size);  /* moved with the guest window */
+     if (!base || ((uintptr_t)base & 0xFFF)) {
+         fprintf(stderr, "yw4: cannot reserve %#" PRIx64 " bytes (4 KiB aligned) for %s\n", m->mem_size, m->name);
+         return 1;
+@@ -299,7 +299,7 @@ int yw4_load_modules(const char *exefs_dir) {
+     for (size_t i = 0; i < yw4_nmodules; i++) {
+         const Yw4Module *m = &yw4_modules[i];
+         fprintf(stderr, "yw4: %-4s loaded at %#014" PRIx64 "%s\n", m->name, *m->base,
+-                *m->base == m->preferred_base ? "" : "  (NOT its preferred address)");
++                *m->base == m->preferred_base + YW4_GUEST_SHIFT ? "" : "  (NOT its preferred address)");
+     }
+     fprintf(stderr, "yw4: %zu relocations applied\n", nrel);
+     return 0;
+diff --git a/runtime/src/main.c b/runtime/src/main.c
+index b6d3868..56a8fad 100644
+--- a/runtime/src/main.c
++++ b/runtime/src/main.c
+@@ -160,7 +160,8 @@ int main(int argc, char **argv) {
+             fprintf(stderr, "yw4: guest memory collision; retrying with a fresh ASLR layout...\n");
+             host_respawn(argc, argv);
+         }
+-        fprintf(stderr, "yw4: fatal: cannot reserve guest address space (0x7000000000 - 0x7800000000)\n");
++        fprintf(stderr, "yw4: fatal: cannot reserve guest address space (%#" PRIx64 " - %#" PRIx64 ")\n",
++                (uint64_t)YW4_GUEST_LO, (uint64_t)YW4_GUEST_HI);
+         return 3;
+     }
+     /* No arguments (a double-click, a shortcut): the folders come from game.ini next to the exe (decision 0050) */
+diff --git a/runtime/src/trace_drawlist.c b/runtime/src/trace_drawlist.c
+index 178c250..1929a2c 100644
+--- a/runtime/src/trace_drawlist.c
++++ b/runtime/src/trace_drawlist.c
+@@ -17,6 +17,7 @@
+ 
+ #include "host.h"
+ #include "nvn.h"
++#include "yw4load.h"
+ #include "yw4rt.h"
+ 
+ extern void (*yw4_entry_hook)(CPUState *ctx, uint64_t addr);  /* dispatch.c */
+@@ -34,7 +35,7 @@ static int in_frame(void) {
+     return from >= 0 && f >= (uint64_t)from && __atomic_load_n(&printed, __ATOMIC_RELAXED) < max_printed;
+ }
+ 
+-static int guest_ptr(uint64_t p) { return p >= 0x7000000000ull && p < 0x7800000000ull && !(p & 7); }
++static int guest_ptr(uint64_t p) { return p >= YW4_GUEST_LO && p < YW4_GUEST_HI && !(p & 7); }
+ 
+ /* host_readable is a system call: remember the answer per 64 KiB block (blocks the game
+  * maps or unmaps meanwhile may be answered wrongly; good enough for a trace) */
+-- 
+2.54.0.windows.1
+

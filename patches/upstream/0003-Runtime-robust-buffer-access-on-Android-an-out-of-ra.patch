@@ -1,0 +1,51 @@
+From 28c446c69a03ff430823172e600141450ef713d2 Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 13:04:45 +0700
+Subject: [PATCH 3/7] Runtime: robust buffer access on Android (an out-of-range
+ read in the stages takeover hangs Adreno)
+
+On an Adreno 740 the GPU hung at the first 3D frame (present waits of ~10 s,
+then nothing). Found by switching passes off one by one on the phone: only
+YW4_STAGES=0 avoids it (occlusion, the fixed windows, G-buffer, shadows, bloom,
+DOF and screen passes are all fine), and so does robustBufferAccess: something
+in the named-stages takeover reads past the end of a buffer. NVIDIA returns
+junk for that; Adreno hangs. Not found yet which read.
+
+robustBufferAccess now defaults on for Android; YW4_ROBUST=1 / 0 turns it on
+or off anywhere (off on PC as before).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/window.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/runtime/src/window.c b/runtime/src/window.c
+index e8f0215..fe38f1d 100644
+--- a/runtime/src/window.c
++++ b/runtime/src/window.c
+@@ -637,6 +637,22 @@ static int vk_init_device(int sl, VkDevicePlan *plan) {
+                      .imageCubeArray = h->imageCubeArray, .dualSrcBlend = h->dualSrcBlend, .logicOp = h->logicOp,
+                      .multiDrawIndirect = h->multiDrawIndirect, .textureCompressionBC = h->textureCompressionBC,
+                      .occlusionQueryPrecise = h->occlusionQueryPrecise}};
++    /* Reads outside a buffer give zeros (robustBufferAccess). Something in the named-stages takeover (YW4_STAGES)
++     * reads past a buffer: NVIDIA shrugs it off, an Adreno 740 hangs the GPU at the first 3D frame (YW4Recomp-Android,
++     * 2026-12-03: YW4_STAGES=0 or this fixes it; the read itself not found yet). On by default on Android;
++     * YW4_ROBUST=1 / 0 turns it on / off anywhere. */
++    {
++        const char *e = getenv("YW4_ROBUST");
++#ifdef __ANDROID__
++        int robust = !e || atoi(e) > 0;
++#else
++        int robust = e && atoi(e) > 0;
++#endif
++        if (robust && h->robustBufferAccess) {
++            enable.features.robustBufferAccess = VK_TRUE;
++            fprintf(stderr, "yw4: window: robust buffer access on (%s)\n", e ? "YW4_ROBUST=1" : "Android's default");
++        }
++    }
+     /* the game's occlusion queries and the draws it makes conditional on them (gpu_query.c) */
+     vk.occlusion_precise = h->occlusionQueryPrecise;
+     VkPhysicalDeviceConditionalRenderingFeaturesEXT econd = {
+-- 
+2.54.0.windows.1
+

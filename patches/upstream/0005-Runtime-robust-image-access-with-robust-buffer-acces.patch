@@ -1,0 +1,35 @@
+From d786891b098ecb628547e00726b24c97b0fc3b32 Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 13:57:58 +0700
+Subject: [PATCH 5/7] Runtime: robust image access with robust buffer access
+ (Android default)
+
+Tried for an Adreno 740 GPU hang in our shadow pass outdoors; it didn't fix that
+one (not an out-of-range read; see the Android port's notes), kept as part of
+the same safety net.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/window.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/runtime/src/window.c b/runtime/src/window.c
+index 25d43b7..bb10867 100644
+--- a/runtime/src/window.c
++++ b/runtime/src/window.c
+@@ -664,6 +664,12 @@ static int vk_init_device(int sl, VkDevicePlan *plan) {
+             enable.features.robustBufferAccess = VK_TRUE;
+             fprintf(stderr, "yw4: window: robust buffer access on (%s)\n", e ? "YW4_ROBUST=1" : "Android's default");
+         }
++        /* the same for images (Vulkan 1.3): our shadow pass + mask hung the Adreno 740 GPU loading an outdoor save
++         * with robust buffer access on (2026-12-03), the game's shadow pass didn't */
++        if (robust && f13.robustImageAccess) {
++            e13.robustImageAccess = VK_TRUE;
++            fprintf(stderr, "yw4: window: robust image access on\n");
++        }
+     }
+     /* the game's occlusion queries and the draws it makes conditional on them (gpu_query.c) */
+     vk.occlusion_precise = h->occlusionQueryPrecise;
+-- 
+2.54.0.windows.1
+

@@ -1,0 +1,272 @@
+From 8b24123c022f2bd2070ca0d6d581f67410a26998 Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 12:42:01 +0700
+Subject: [PATCH 2/7] Runtime: draw path without host memory import (Android):
+ GPU memory mapped over the game's windows
+
+On GPUs without VK_EXT_external_memory_host (Android's drivers) the draw path
+stayed off ("no draw path"). Since 2.4.0 (decision 0091) the GPU reads the
+game's memory through copies, except a few small windows it uses in place
+(storage buffers, occlusion counts: gpu_buffer_at's small imports). Those
+windows can instead be GPU memory placed at the game's address:
+
+- window.c: no host import but VK_KHR_external_memory_fd: vk.fixed_windows
+  (YW4_FIXED_WINDOWS=0: off), and the device gets that extension.
+- gpu.c fixed_range: a dedicated allocation exported as an opaque fd, the
+  window's current bytes copied in through a mapping of it, that mapping moved
+  over the game's address with mremap (mmap MAP_FIXED if a driver's mapping
+  can't move). A new window that would overlap others covers them; they retire
+  (kept until their pool goes). When the pool goes, ordinary memory with the
+  same bytes goes back (fixed_range_release).
+- gpu_init runs with fixed_windows; YW4_POOL_IMPORT=1 falls back to no import
+  without host import; the pool alignment check only applies when importing.
+
+PC behaviour is unchanged (host import present: none of this runs). Checked on
+an Adreno 740 phone: the game reaches its menu, drawn. Approach proven by the
+YW4Recomp-Android probe (v5.1: GPU round trip right with no cache syncing,
+CPU reads as fast as ordinary memory).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/gpu.c    | 113 +++++++++++++++++++++++++++++++++++++++++--
+ runtime/src/vk.h     |   4 +-
+ runtime/src/window.c |  20 +++++++-
+ 3 files changed, 129 insertions(+), 8 deletions(-)
+
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index e5f0488..71dc8c1 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -163,7 +163,7 @@ void gpu_start_done(void) {
+ }
+ 
+ void gpu_init(void) {
+-    if (!vk.host_import) return;
++    if (!vk.host_import && !vk.fixed_windows) return;  /* no way to share the windows the GPU uses in place */
+     VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                    .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+                                    .queueFamilyIndex = vk.queue_family};
+@@ -822,6 +822,10 @@ int gpu_pool_import(void) {
+     if (on < 0) {
+         const char *e = getenv("YW4_POOL_IMPORT");
+         on = e && atoi(e) > 0;
++        if (on && !vk.host_import) {  /* Android: nothing to import with */
++            fprintf(stderr, "yw4: gpu: YW4_POOL_IMPORT=1 needs host memory import, which this GPU lacks: not imported\n");
++            on = 0;
++        }
+         if (on)
+             fprintf(stderr, "yw4: gpu: the game's memory pools are imported (YW4_POOL_IMPORT=1, the old way)\n");
+         else
+@@ -894,8 +898,90 @@ static void host_range_import(uint64_t host_addr, uint64_t size, VkBuffer *out_b
+     *out_buf = buf, *out_mem = mem;
+ }
+ 
++#ifdef __linux__
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++
++/* No host import (Android's drivers; YW4Recomp-Android probe v5.1 on an Adreno 740): the game's memory at
++ * [lo, lo + size) becomes GPU memory. A dedicated allocation is exported as a file (opaque fd), its current bytes are
++ * copied in through a mapping of the file, and that mapping is then moved over the game's address in one step
++ * (mremap), so the game's CPU and the GPU use the same pages from then on, as with an import. On the Adreno 740 the
++ * GPU sees CPU writes and the CPU sees GPU writes with no cache maintenance, and the CPU reads it as fast as ordinary
++ * memory. lo and size are page aligned (small windows are 64 KiB). A game thread writing the window between the copy
++ * and the move would lose that write: windows are made when a draw first binds them (storage buffers, occlusion
++ * counts), so that should not happen in practice. */
++static void fixed_range(uint64_t lo, uint64_t size, VkBuffer *out_buf, VkDeviceMemory *out_mem) {
++#ifdef __linux__
++    VkExternalMemoryHandleTypeFlagBits ht = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++    VkExternalMemoryBufferCreateInfo ext = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
++                                            .handleTypes = ht};
++    VkBufferCreateInfo bci = {
++        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &ext, .size = size,
++        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
++                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
++                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
++                 (vk.conditional_rendering ? VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT : 0)};
++    VkBuffer buf;
++    VkDeviceMemory mem;
++    CHECK(vkCreateBuffer(vk.device, &bci, NULL, &buf));
++    VkMemoryRequirements mr;
++    vkGetBufferMemoryRequirements(vk.device, buf, &mr);
++    /* host-visible coherent if allowed (never mapped through Vulkan: our own mapping of the file is the CPU's view) */
++    uint32_t type = vk_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++    if (type == UINT32_MAX) type = vk_memory_type(mr.memoryTypeBits, 0);
++    if (type == UINT32_MAX) gpu_stop("no memory type to export for %#" PRIx64, lo);
++    VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
++    VkExportMemoryAllocateInfo exp = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded,
++                                      .handleTypes = ht};
++    VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &exp,
++                                .allocationSize = mr.size, .memoryTypeIndex = type};
++    CHECK(vkAllocateMemory(vk.device, &mai, NULL, &mem));
++    CHECK(vkBindBufferMemory(vk.device, buf, mem, 0));
++    int fd = -1;
++    VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem, .handleType = ht};
++    CHECK(vkGetMemoryFdKHR(vk.device, &gi, &fd));
++    void *tmp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (tmp == MAP_FAILED) gpu_stop("cannot map exported GPU memory for %#" PRIx64 " (%" PRIu64 " bytes)", lo, size);
++    memcpy(tmp, (const void *)(uintptr_t)lo, size);
++    void *at = mremap(tmp, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, (void *)(uintptr_t)lo);
++    if (at == MAP_FAILED) {  /* a driver whose mapping can't move: map the file again, right over the game's pages */
++        munmap(tmp, size);
++        tmp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++        if (tmp != MAP_FAILED) memcpy(tmp, (const void *)(uintptr_t)lo, size), munmap(tmp, size);
++        at = mmap((void *)(uintptr_t)lo, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
++    }
++    close(fd);
++    if (at != (void *)(uintptr_t)lo) gpu_stop("cannot put GPU memory at the game's address %#" PRIx64, lo);
++    static int logged;
++    if (!logged++) {
++        VkPhysicalDeviceMemoryProperties mp;
++        vkGetPhysicalDeviceMemoryProperties(vk.gpu, &mp);
++        fprintf(stderr, "yw4: gpu: windows of the game's memory are exported GPU memory of type %u (flags %#x)\n", type,
++                (unsigned)mp.memoryTypes[type].propertyFlags);
++    }
++    *out_buf = buf, *out_mem = mem;
++#else
++    (void)size, (void)out_buf, (void)out_mem;
++    gpu_stop("no host memory import on this GPU (%#" PRIx64 ")", lo);
++#endif
++}
++
++/* The end of a fixed window: ordinary memory with the same bytes goes back at its address (the game still owns it). */
++static void fixed_range_release(uint64_t lo, uint64_t size) {
++#ifdef __linux__
++    void *tmp = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (tmp == MAP_FAILED) gpu_stop("no memory to give back the game's window %#" PRIx64, lo);
++    memcpy(tmp, (const void *)(uintptr_t)lo, size);
++    if (mremap(tmp, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, (void *)(uintptr_t)lo) != (void *)(uintptr_t)lo)
++        gpu_stop("cannot give back the game's window %#" PRIx64, lo);
++#else
++    (void)lo, (void)size;
++#endif
++}
++
+ static void pool_import(NvnPool *p) {
+-    if (p->storage % vk.host_import_align || p->size % vk.host_import_align) {
++    if (gpu_pool_import() && (p->storage % vk.host_import_align || p->size % vk.host_import_align)) {
+         fprintf(stderr, "yw4: gpu: pool %#" PRIx64 " + %#" PRIx64 " is not aligned for import\n", p->storage, p->size);
+         yw4_exit(3, __FILE__, __LINE__);
+     }
+@@ -929,13 +1015,14 @@ typedef struct {
+     uint64_t lo, hi;
+     VkBuffer buf;
+     VkDeviceMemory mem;
++    int retired;  /* fixed windows: covered by a wider one since; kept until its pool goes (the GPU may still use it) */
+ } SmallImport;
+ static SmallImport small_imp[SMALL_MAX];
+ static int nsmall;
+ 
+ static int small_at(const NvnPool *p, uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
+     for (int i = 0; i < nsmall; i++)
+-        if (addr >= small_imp[i].lo && addr + size <= small_imp[i].hi) {
++        if (!small_imp[i].retired && addr >= small_imp[i].lo && addr + size <= small_imp[i].hi) {
+             *buf = small_imp[i].buf, *off = addr - small_imp[i].lo;
+             return 1;
+         }
+@@ -947,9 +1034,23 @@ static int small_at(const NvnPool *p, uint64_t addr, uint64_t size, VkBuffer *bu
+     uint64_t lo = addr & ~(uint64_t)(SMALL_EXT - 1), hi = (addr + size + SMALL_EXT - 1) & ~(uint64_t)(SMALL_EXT - 1);
+     if (lo < p->storage) lo = p->storage;
+     if (hi > p->storage + p->size) hi = p->storage + p->size;
++    if (vk.fixed_windows) {
++        /* a page can be in only one GPU allocation: a window that would overlap others covers them instead, and they
++         * retire. Their memory keeps the bytes of now for work already recorded; their pages become the new one's. */
++        for (int changed = 1; changed;) {
++            changed = 0;
++            for (int i = 0; i < nsmall; i++)
++                if (!small_imp[i].retired && small_imp[i].lo < hi && small_imp[i].hi > lo) {
++                    if (small_imp[i].lo < lo) lo = small_imp[i].lo, changed = 1;
++                    if (small_imp[i].hi > hi) hi = small_imp[i].hi, changed = 1;
++                    small_imp[i].retired = 1;
++                }
++        }
++    }
+     SmallImport *s = &small_imp[nsmall];
+-    host_range_import(lo, hi - lo, &s->buf, &s->mem);
+-    s->lo = lo, s->hi = hi;
++    if (vk.fixed_windows) fixed_range(lo, hi - lo, &s->buf, &s->mem);
++    else host_range_import(lo, hi - lo, &s->buf, &s->mem);
++    s->lo = lo, s->hi = hi, s->retired = 0;
+     nsmall++;
+     static uint64_t total;
+     total += hi - lo;
+@@ -963,6 +1064,8 @@ static int small_at(const NvnPool *p, uint64_t addr, uint64_t size, VkBuffer *bu
+ static void small_forget(const NvnPool *p) {
+     for (int i = 0; i < nsmall;)
+         if (small_imp[i].lo >= p->storage && small_imp[i].hi <= p->storage + p->size) {
++            if (vk.fixed_windows && !small_imp[i].retired)  /* before the memory goes: the window is mapped from it */
++                fixed_range_release(small_imp[i].lo, small_imp[i].hi - small_imp[i].lo);
+             vkDestroyBuffer(vk.device, small_imp[i].buf, NULL);
+             vkFreeMemory(vk.device, small_imp[i].mem, NULL);
+             small_imp[i] = small_imp[--nsmall];
+diff --git a/runtime/src/vk.h b/runtime/src/vk.h
+index 667475a..d89020c 100644
+--- a/runtime/src/vk.h
++++ b/runtime/src/vk.h
+@@ -31,7 +31,7 @@
+     X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyBuffer) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdCopyImage) X(vkUnmapMemory)          \
+     X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkDeviceWaitIdle)       \
+     X(vkResetCommandBuffer)                                                                                   \
+-    X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue) X(vkGetMemoryHostPointerPropertiesEXT)                 \
++    X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue) X(vkGetMemoryHostPointerPropertiesEXT) X(vkGetMemoryFdKHR)                 \
+     X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler) X(vkCreateShaderModule)                   \
+     X(vkCreateDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines)                     \
+     X(vkCreateDescriptorPool) X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
+@@ -65,6 +65,8 @@ typedef struct {
+     HostLock queue_lock;
+     VkPhysicalDeviceProperties props;
+     int host_import;               /* VK_EXT_external_memory_host is enabled */
++    int fixed_windows;             /* no host import: windows of the game's memory are exported GPU memory mapped over
++                                      the game's address (VK_KHR_external_memory_fd; gpu.c fixed_range) */
+     int memory_budget;             /* VK_EXT_memory_budget is enabled: video memory use (gpu_vram) */
+     int occlusion_precise;         /* the occlusionQueryPrecise feature is enabled: sample counts, not just 0 or not */
+     int conditional_rendering;     /* VK_EXT_conditional_rendering is enabled (gpu_query.c) */
+diff --git a/runtime/src/window.c b/runtime/src/window.c
+index 33dff60..e8f0215 100644
+--- a/runtime/src/window.c
++++ b/runtime/src/window.c
+@@ -502,7 +502,7 @@ static int vk_init_extensions(VkDevicePlan *plan) {
+     int core_bda = q12.bufferDeviceAddress;
+     /* DLSS lists the old VK_EXT_buffer_device_address, but allocates with the core feature's flag (validation,
+      * 2026-10-29): the core feature is kept where the GPU has it (Vulkan 1.2), the EXT only without it */
+-    int bda_ext = 0, has_present_id = 0, has_derivatives = 0, has_conditional = 0, has_push = 0;
++    int bda_ext = 0, has_present_id = 0, has_derivatives = 0, has_conditional = 0, has_push = 0, has_fd = 0;
+     {
+         uint32_t n = 0;
+         vkEnumerateDeviceExtensionProperties(vk.gpu, NULL, &n, NULL);
+@@ -519,6 +519,7 @@ static int vk_init_extensions(VkDevicePlan *plan) {
+             if (!strcmp(e[i].extensionName, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) has_derivatives = 1;
+             if (!strcmp(e[i].extensionName, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) has_conditional = 1;
+             if (!strcmp(e[i].extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) has_push = 1;
++            if (!strcmp(e[i].extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) has_fd = 1;
+         }
+         for (unsigned k = 0; k < ndlss && ndexts < 20; k++)
+             for (uint32_t i = 0; i < n; i++)
+@@ -539,7 +540,22 @@ static int vk_init_extensions(VkDevicePlan *plan) {
+         vkGetPhysicalDeviceProperties2(vk.gpu, &p2);
+         vk.host_import_align = hp.minImportedHostPointerAlignment;
+     }
+-    fprintf(stderr, "yw4: window: host memory import: %s\n", vk.host_import ? "yes" : "no (no draw path)");
++#ifdef __linux__
++    /* No host import (Android's GPU drivers): the few windows of the game's memory the GPU uses in place (decision
++     * 0091's small imports) become GPU memory exported as a file and mapped over the game's address instead
++     * (gpu.c, fixed_range). Everything else the GPU reads is copied anyway. YW4_FIXED_WINDOWS=0: off. */
++    if (!vk.host_import && has_fd && ndexts < 24 &&
++        !(getenv("YW4_FIXED_WINDOWS") && getenv("YW4_FIXED_WINDOWS")[0] == '0')) {
++        dexts[ndexts++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
++        vk.fixed_windows = 1;
++    }
++#else
++    (void)has_fd;
++#endif
++    fprintf(stderr, "yw4: window: host memory import: %s\n",
++            vk.host_import ? "yes"
++            : vk.fixed_windows ? "no: GPU memory mapped over the game's address instead (exported, opaque fd)"
++                               : "no (no draw path)");
+     if (vk.memory_budget && ndexts < 24) dexts[ndexts++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;  /* gpu_vram */
+     else vk.memory_budget = 0;
+     /* push descriptors (gpu_draw.c, bind_stage_set): a draw's fragment bindings go into the command buffer, with no
+-- 
+2.54.0.windows.1
+

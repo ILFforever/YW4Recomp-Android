@@ -3,10 +3,12 @@
 # ABI=x86_64 bash app/build.sh builds for the x86_64 emulator instead (own object folders, yw4recomp-x86_64.apk).
 #
 # Inputs (none of them in git):
-#   work/up/recomp/           the player's generated game code, made from upstream/ itself so it matches the runtime:
-#                             upstream/config.local.toml (work_dir = work/up) + `python -m recomp.translate` there
+#   work/up/recomp/           the player's generated game code, made from work/src so it matches the runtime:
+#                             upstream/config.local.toml (work_dir = work/up, copied into work/src) +
+#                             `python -m recomp.translate` in work/src
 #   work/deps/sdl3-android/   SDL 3.4.18 for Android: lib/$ABI/libSDL3.so, include/, java/
-# The runtime is upstream/ (the main repo as a submodule, branch android).
+# The runtime is work/src: upstream/ (the main repo as a submodule, pinned to a master commit) with patches/upstream
+# applied (app/prepare-src.sh, decision 0001).
 #
 # The APK contains code derived from the player's own game: it is for that player's own device only. Never upload it.
 set -e
@@ -16,7 +18,8 @@ if command -v cygpath >/dev/null; then  # Git Bash: C:/... paths, which the Wind
     HERE="$(cygpath -m "$HERE")"
     ROOT="$(cygpath -m "$ROOT")"
 fi
-UP="$ROOT/upstream"
+bash "$HERE/prepare-src.sh"  # work/src: upstream/ + patches/upstream (decision 0001)
+UP="$ROOT/work/src"
 W="$ROOT/work"
 GEN="$W/up"  # upstream's work_dir
 SDK="$LOCALAPPDATA/Android/Sdk"
@@ -42,7 +45,7 @@ CFLAGS=(-std=c11 -O2 -ffp-contract=off -D_GNU_SOURCE -Wall -Wno-unused-label -fP
 INC=(-I"$UP/runtime/include" -I"$GEN/recomp" -I"$UP/third_party/vulkan/include" -I"$UP/third_party/stb" -I"$SDL/include")
 
 mkdir -p "$OUT/lib/$ABI" "$OBJ/musl" "$OUT/classes" "$OUT/dex" "$GAMEOBJ_DIR"
-[ -f "$GEN/recomp/image_info.c" ] || { echo "no generated game code in $GEN/recomp: run python -m recomp.translate in upstream/" >&2; exit 1; }
+[ -f "$GEN/recomp/image_info.c" ] || { echo "no generated game code in $GEN/recomp: run python -m recomp.translate in work/src" >&2; exit 1; }
 
 # 0. the small generated sources recomp.build makes (version, the DLC table, the shortcut wheel's icons)
 (cd "$UP" && python -c "

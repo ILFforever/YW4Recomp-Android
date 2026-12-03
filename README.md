@@ -4,13 +4,19 @@ Work toward running [YW4 Recomp](https://github.com/ILFforever/YW4Recomp) (the Y
 recompilation) on Android phones and handhelds. Same rules as the main project: no game data, no keys, no recompiler
 output in this repo; players bring their own dump.
 
-The runtime itself stays in the main repo. When the port starts changing it, the main repo comes in here as a git
-submodule, and changes that help every platform (the copy path, the guest window address) go back upstream.
+The main repo comes in here as a git submodule, untouched. Every Android change, runtime changes included, lives in
+this repo until the port is finished; then the owner decides whether they go back into the main repo
+([decision 0001](docs/decisions/0001-android-code-in-this-repo.md)).
 
 ## What's here
 
-- `upstream/`: the main YW4Recomp repo as a git submodule (clone with `--recurse-submodules`). The port builds its
-  runtime from here; generated game code is never in either repo (each player builds it from their own dump).
+- `upstream/`: the main YW4Recomp repo as a git submodule (clone with `--recurse-submodules`), pinned to a commit of
+  its master. Never edited here.
+- `patches/upstream/`: the port's changes to the main repo's runtime, applied on top of `upstream/` into `work/src`
+  by `app/prepare-src.sh` (`app/build.sh` runs it). Generated game code is never in either repo (each player builds
+  it from their own dump).
+- `app/`: the Android app (entry point, touch controls), `build.sh` (APK, `ABI=x86_64` for the emulator),
+  `push-data.sh` (game files to a device) and `scene.sh` (an automated test run on a device).
 - `docs/guest-window-plan.md`: moving the game's memory range lower on Android (runtime-only change).
 - `docs/gpu-memory-plan.md`: how GPU memory works on Android (small windows of GPU memory at the game's address).
 - `probe/`: a test app that checks a device before any port work: the guest memory layout, the GPU's Vulkan
@@ -25,8 +31,9 @@ Most handhelds use Snapdragon chips (Adreno GPUs); some Anbernic models use Mali
 ## Status (2026-12-03)
 
 The game runs on an Android phone (Snapdragon 8 Gen 2, Adreno 740): it boots in under 4 seconds and the title screen
-draws at 60 frames/s. Built with `app/build.sh`, game files copied with `app/push-data.sh`. The runtime changes are on
-the main repo's `android` branch (`upstream/` follows it; not merged into `master` yet). Touch controls, landscape and the FPS display work; in the house 30 fps
-(game 23 ms, GPU 27 ms). Not done: a way for players to build their own APK; our own render passes hang the
-Adreno GPU in places (the game's passes work), foliage draws untextured.
+draws at 60 frames/s. Built with `app/build.sh`, game files copied with `app/push-data.sh`. The runtime changes are
+`patches/upstream/`. Touch controls, landscape and the FPS display work; in the house 30 fps (game 23 ms, GPU 27 ms).
+Our shadow pass no longer hangs the Adreno GPU outdoors (2026-12-03: 30 fps in the bamboo forest with our passes).
+Not done: a way for players to build their own APK; flat green shapes on the river banks in outdoor scenes (one of
+the game's ground shaders draws wrong on Adreno).
 

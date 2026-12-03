@@ -1,0 +1,68 @@
+From b4036f10c22affb41dd148e28495c420f16c8423 Mon Sep 17 00:00:00 2001
+From: ILFforever <hammymukura@gmail.com>
+Date: Thu, 3 Dec 2026 13:30:47 +0700
+Subject: [PATCH 4/7] Runtime: Android landscape picture the right way up (no
+ pre-rotation), no swapchain remake on SUBOPTIMAL
+
+In landscape a phone reports a 90/270 degree currentTransform, which asks the
+app to draw the picture turned; passing it through as preTransform made the
+picture sideways and stretched. On Android: IDENTITY and the window's own size,
+so the compositor turns it (a small GPU cost; real pre-rotation can come later).
+Android then says SUBOPTIMAL on every present, which made the swapchain again
+every frame: there only OUT_OF_DATE marks it stale.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/window.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/src/window.c b/runtime/src/window.c
+index fe38f1d..25d43b7 100644
+--- a/runtime/src/window.c
++++ b/runtime/src/window.c
+@@ -163,6 +163,18 @@ static int create_swapchain(uint64_t frame) {  /* frame: the game frame being pr
+         extent = (VkExtent2D){(uint32_t)w, (uint32_t)h};
+     }
+     if (!extent.width || !extent.height) return -1;  /* minimised: try again later */
++    VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
++#ifdef __ANDROID__
++    /* A phone's screen is portrait at heart: in landscape currentTransform is a 90/270 degree turn, which asks us to
++     * draw the picture turned ourselves (pre-rotation). We don't: no turn, the window's own (landscape) size, and the
++     * system's compositor turns it, at a small GPU cost (YW4Recomp-Android: the picture came out sideways and
++     * stretched). */
++    if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
++        transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++        int w, h;
++        if (SDL_GetWindowSizeInPixels(window, &w, &h) && w > 0 && h > 0) extent = (VkExtent2D){(uint32_t)w, (uint32_t)h};
++    }
++#endif
+     uint32_t nfmt = 0;
+     VkSurfaceFormatKHR fmts[64];
+     vkGetPhysicalDeviceSurfaceFormatsKHR(vk.gpu, surface, &nfmt, NULL);
+@@ -224,7 +236,7 @@ static int create_swapchain(uint64_t frame) {  /* frame: the game frame being pr
+         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                       (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
+         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+-        .preTransform = caps.currentTransform,
++        .preTransform = transform,
+         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+         .presentMode = mode,  /* FIFO is always available; the game paces itself to 30 */
+         .clipped = VK_TRUE,
+@@ -2568,7 +2580,14 @@ static int present_image(VkImage src, VkImageLayout layout, VkRect2D r0, int rea
+         fprintf(stderr, "yw4: window: slow present: before %.1f ms, vkQueuePresentKHR %.1f ms, after %.1f ms\n",
+                 (double)(pt1 - pt0) / 1e6, (double)(pt2 - pt1) / 1e6, (double)(host_now_ns() - pt2) / 1e6);
+     host_unlock(&vk.queue_lock);
++#ifdef __ANDROID__
++    /* Android says SUBOPTIMAL on every present while the picture isn't pre-rotated (create_swapchain: we leave the
++     * turn to the compositor on purpose): making the swapchain again would not change that, and did it every frame.
++     * A real size change still comes as OUT_OF_DATE or a resize event. */
++    if (r == VK_ERROR_OUT_OF_DATE_KHR) swapchain_stale = 1;
++#else
+     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapchain_stale = 1;
++#endif
+     if (readback) vkWaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX);
+     return 0;
+ }
+-- 
+2.54.0.windows.1
+
