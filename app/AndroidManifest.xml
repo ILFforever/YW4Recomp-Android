@@ -20,6 +20,7 @@
     <application
         android:label="YW4 Recomp"
         android:allowBackup="false"
+        android:debuggable="true"
         android:extractNativeLibs="true"
         android:largeHeap="true"
         android:hardwareAccelerated="true"

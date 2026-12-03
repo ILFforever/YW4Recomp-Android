@@ -75,6 +75,9 @@ static void make_dir(const char *p) {
 __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     (void)argc, (void)argv;
     log_to_logcat();
+    /* landscape only, either way up. The manifest asks for it, but SDL sets the orientation again from the window
+     * (any, for a resizable one) unless told */
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     const char *files = SDL_GetAndroidExternalStoragePath();
     if (!files) {
         fprintf(stderr, "yw4-android: no external storage path: %s\n", SDL_GetError());
@@ -100,6 +103,22 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
         return 1;
     }
     setenv("YW4_HOME", files, 1); /* the runtime chdirs here: work/... paths resolve inside it */
+    /* <files>/env.txt: KEY=VALUE lines set as environment variables before the runtime starts (the PC's
+     * environment switches, docs/debugging.md), for testing without a rebuild. # starts a comment. */
+    {
+        char envp[1100], line[600];
+        snprintf(envp, sizeof envp, "%s/env.txt", files);
+        FILE *f = fopen(envp, "r");
+        while (f && fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *eq = strchr(line, '=');
+            if (line[0] == '#' || !eq) continue;
+            *eq = 0;
+            setenv(line, eq + 1, 1);
+            fprintf(stderr, "yw4-android: env.txt: %s=%s\n", line, eq + 1);
+        }
+        if (f) fclose(f);
+    }
     static char *args[5];
     args[0] = "yw4", args[1] = exefs, args[2] = romfs, args[3] = save, args[4] = NULL;
     int rc = yw4_main(4, args);
