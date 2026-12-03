@@ -164,6 +164,18 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     }
     static char *args[5];
     args[0] = "yw4", args[1] = exefs, args[2] = romfs, args[3] = save, args[4] = NULL;
+    /* First start (no settings.ini yet): the game's shadow pass and mask. Ours makes the Adreno 740 driver reset the
+     * GPU on every frame in outdoor scenes (one frame per ~10 s, the whole phone stalls; 2026-12-03, for upstream to
+     * fix). Set as environment only now, so the first settings save keeps them and the settings menu decides after. */
+    {
+        char ini[1100];
+        snprintf(ini, sizeof ini, "%s/settings.ini", files);
+        if (access(ini, F_OK) != 0) {
+            setenv("YW4_SHADOWS", "game", 0);
+            setenv("YW4_SHADOW_MASK", "game", 0);
+            fprintf(stderr, "yw4-android: first start: the game's shadow pass and mask (ours hangs Adreno GPUs)\n");
+        }
+    }
     avoid_slow_cores();  /* last, so the threads the runtime makes from here inherit it */
     int rc = yw4_main(4, args);
     fprintf(stderr, "yw4-android: the runtime returned %d\n", rc);
