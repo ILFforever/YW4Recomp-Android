@@ -26,6 +26,7 @@ Most handhelds use Snapdragon chips (Adreno GPUs); some Anbernic models use Mali
 
 The game runs on an Android phone (Snapdragon 8 Gen 2, Adreno 740): it boots in under 4 seconds and the title screen
 draws at 60 frames/s. Built with `app/build.sh`, game files copied with `app/push-data.sh`. The runtime changes are on
-the `android` branch of `upstream/` (not merged into the main repo yet). Not done: touch controls, a way for players
-to build their own APK, testing past the title screen.
+the main repo's `android` branch (`upstream/` follows it; not merged into `master` yet). Touch controls, landscape and the FPS display work; in the house 30 fps
+(game 23 ms, GPU 27 ms). Not done: a way for players to build their own APK; our own render passes hang the
+Adreno GPU in places (the game's passes work), foliage draws untextured.
 
