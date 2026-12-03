@@ -21,3 +21,11 @@ submodule, and changes that help every platform (the copy path, the guest window
 
 Android handhelds and phones, 64-bit Android only, 8 GB of RAM or more (6 GB maybe, with a low-memory mode).
 Most handhelds use Snapdragon chips (Adreno GPUs); some Anbernic models use Mali.
+
+## Status (2026-12-03)
+
+The game runs on an Android phone (Snapdragon 8 Gen 2, Adreno 740): it boots in under 4 seconds and the title screen
+draws at 60 frames/s. Built with `app/build.sh`, game files copied with `app/push-data.sh`. The runtime changes are on
+the `android` branch of `upstream/` (not merged into the main repo yet). Not done: touch controls, a way for players
+to build their own APK, testing past the title screen.
+
