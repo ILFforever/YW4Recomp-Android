@@ -1,0 +1,143 @@
+From d12e96b83472952059676ebd2aec6d7e54cf2de0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 19:50:40 +0700
+Subject: [PATCH 9/9] Runtime: 24-bit shadow maps where D32F can't be filtered;
+ 3D at 720 or 540 lines (Android)
+
+The Adreno 740 has no linear filtering for D32_SFLOAT, which the game's shadow maps are read with (linear + compare):
+formats 0x33/0x34 become X8_D24 on such GPUs (YW4_D32_DEPTH=1 keeps D32F; the lamp maps follow). A one-time log line
+lists the depth formats' attachment, sampling and linear-filter support. YW4_RES also takes 720 and 540: the 3D
+below the game's 900 lines (phone: GPU 26 -> 18 ms a frame at 720 in the bamboo forest; 540 measured slower, 20.7 ms,
+not looked into).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/gpu.c        | 52 ++++++++++++++++++++++++++++++++++++----
+ runtime/src/gpu_shadow.c |  6 ++---
+ 2 files changed, 51 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index 71dc8c1..e73b094 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -1403,6 +1403,30 @@ static VkFormat d24s8_format(void) {
+     return fmt;
+ }
+ 
++/* Formats 0x33 / 0x34 (DEPTH24, DEPTH32F): D32_SFLOAT, unless the GPU can't filter D32_SFLOAT linearly. The game
++ * reads its shadow maps with linear filtering and a depth compare; the Adreno 740 has no linear filtering for
++ * D32_SFLOAT (it has it for X8_D24), the result is undefined there, and environment shadows came out as square
++ * patches that flickered while the camera moved and were missing when it stood still (2026-12-03). Then X8_D24:
++ * 24-bit depth, filtered. YW4_D32_DEPTH=1 keeps D32_SFLOAT anyway, =0 always uses X8_D24 (tests). */
++static VkFormat d32_format(void) {
++    static VkFormat fmt = VK_FORMAT_UNDEFINED;
++    if (fmt != VK_FORMAT_UNDEFINED) return fmt;
++    if (!vk.gpu) return VK_FORMAT_D32_SFLOAT;
++    const char *e = getenv("YW4_D32_DEPTH");
++    VkFormatProperties f32 = {0}, f24 = {0};
++    vkGetPhysicalDeviceFormatProperties(vk.gpu, VK_FORMAT_D32_SFLOAT, &f32);
++    vkGetPhysicalDeviceFormatProperties(vk.gpu, VK_FORMAT_X8_D24_UNORM_PACK32, &f24);
++    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
++                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
++    int d32_ok = (f32.optimalTilingFeatures & need) == need, d24_ok = (f24.optimalTilingFeatures & need) == need;
++    int use24 = e ? *e == '0' && d24_ok : !d32_ok && d24_ok;
++    fmt = use24 ? VK_FORMAT_X8_D24_UNORM_PACK32 : VK_FORMAT_D32_SFLOAT;
++    if (use24)
++        fprintf(stderr, "yw4: gpu: depth formats 0x33/0x34 (D32F) made as X8_D24: %s\n",
++                e ? "YW4_D32_DEPTH=0" : "the GPU can't filter D32_SFLOAT linearly (shadow maps)");
++    return fmt;
++}
++
+ VkFormat gpu_format(uint32_t f) {
+     switch (f) {
+     case 0x01: return VK_FORMAT_R8_UNORM;
+@@ -1443,8 +1467,8 @@ VkFormat gpu_format(uint32_t f) {
+     case 0x30: return VK_FORMAT_R32G32B32A32_SINT;
+     case 0x31: return VK_FORMAT_S8_UINT;
+     case 0x32: return VK_FORMAT_D16_UNORM;
+-    case 0x33: return VK_FORMAT_D32_SFLOAT;  /* DEPTH24 */
+-    case 0x34: return VK_FORMAT_D32_SFLOAT;
++    case 0x33: return d32_format();  /* DEPTH24 */
++    case 0x34: return d32_format();
+     case 0x35: return d24s8_format();
+     case 0x36: return VK_FORMAT_D32_SFLOAT_S8_UINT;
+     case 0x38: return VK_FORMAT_R8G8B8A8_SRGB;
+@@ -1486,7 +1510,8 @@ int gpu_format_alpha_one(uint32_t f) {
+ 
+ static VkImageAspectFlags aspect_of(VkFormat f) {
+     switch (f) {
+-    case VK_FORMAT_D16_UNORM: case VK_FORMAT_D32_SFLOAT: return VK_IMAGE_ASPECT_DEPTH_BIT;
++    case VK_FORMAT_D16_UNORM: case VK_FORMAT_D32_SFLOAT: case VK_FORMAT_X8_D24_UNORM_PACK32:
++        return VK_IMAGE_ASPECT_DEPTH_BIT;
+     case VK_FORMAT_S8_UINT: return VK_IMAGE_ASPECT_STENCIL_BIT;
+     case VK_FORMAT_D24_UNORM_S8_UINT: case VK_FORMAT_D32_SFLOAT_S8_UINT:
+         return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+@@ -1838,7 +1863,8 @@ int gpu_res_choice(void) {
+     if (r < 0) {
+         const char *e = getenv("YW4_RES");
+         int v = e ? atoi(e) : 900;
+-        r = v == 1080 || v == 1440 || v == 2160 ? v : 900;
++        /* 720 and 540 (Android): the 3D smaller than the game's 900 lines, for phone GPUs */
++        r = v == 540 || v == 720 || v == 1080 || v == 1440 || v == 2160 ? v : 900;
+         __atomic_store_n(&res_height, r, __ATOMIC_RELEASE);
+     }
+     return r;
+@@ -2847,6 +2873,24 @@ VkSampler gpu_sampler(const NvnSamplerDesc *d) {
+     }
+     if (ub != 0.0f && mf >= 2 && !d->compare_mode && si.maxLod > si.minLod + 0.25f) si.mipLodBias += ub;  /* above */
+     if (d->compare_mode) si.compareEnable = VK_TRUE, si.compareOp = gpu_compare_op(d->compare_func);
++    {  /* once: which depth formats this GPU filters linearly (shadow maps are read with linear compare filtering) */
++        static int logged;
++        if (!logged++) {
++            static const VkFormat fs[] = {VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT,
++                                          VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_X8_D24_UNORM_PACK32};
++            static const char *const nm[] = {"D16", "D32F", "D24S8", "D32FS8", "X8D24"};
++            fprintf(stderr, "yw4: gpu: depth formats, optimal tiling:");
++            for (int i = 0; i < 5; i++) {
++                VkFormatProperties fp;
++                vkGetPhysicalDeviceFormatProperties(vk.gpu, fs[i], &fp);
++                VkFormatFeatureFlags o = fp.optimalTilingFeatures;
++                fprintf(stderr, " %s %s%s%s", nm[i], o & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT ? "attach " : "",
++                        o & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT ? "sampled " : "",
++                        o & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT ? "LINEAR;" : "no-linear;");
++            }
++            fputc('\n', stderr);
++        }
++    }
+     if (border) {  /* nearest standard border colour (custom colours: to do) */
+         const float *c = d->border;
+         si.borderColor = c[3] < 0.5f ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
+diff --git a/runtime/src/gpu_shadow.c b/runtime/src/gpu_shadow.c
+index d6ec2b9..539edf7 100644
+--- a/runtime/src/gpu_shadow.c
++++ b/runtime/src/gpu_shadow.c
+@@ -698,7 +698,7 @@ static struct {
+ /* The images (made once, cleared to "nothing in the way"), outside rendering. */
+ static void lamp_maps_make(VkCommandBuffer cb) {
+     VkImageCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+-                             .format = VK_FORMAT_D32_SFLOAT, .extent = {lamp_shadow_size(), lamp_shadow_size(), 1},
++                             .format = gpu_format(0x34), .extent = {lamp_shadow_size(), lamp_shadow_size(), 1},
+                              .mipLevels = 1, .arrayLayers = LAMP_SHADOW_LAYERS, .samples = VK_SAMPLE_COUNT_1_BIT,
+                              .tiling = VK_IMAGE_TILING_OPTIMAL,
+                              .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+@@ -712,7 +712,7 @@ static void lamp_maps_make(VkCommandBuffer cb) {
+     CHECK(vkAllocateMemory(vk.device, &mai, NULL, &lm.mem));
+     CHECK(vkBindImageMemory(vk.device, lm.image, lm.mem, 0));
+     VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = lm.image,
+-                                 .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .format = VK_FORMAT_D32_SFLOAT,
++                                 .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .format = gpu_format(0x34),
+                                  .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, LAMP_SHADOW_LAYERS}};
+     CHECK(vkCreateImageView(vk.device, &vci, NULL, &lm.array));
+     for (uint32_t i = 0; i < LAMP_SHADOW_LAYERS; i++) {
+@@ -798,7 +798,7 @@ static int lamp_draw(VkCommandBuffer cb, const ShadowDraw *d, VkPipeline *bound)
+     if (d->skin4 && (uv == VK_FORMAT_UNDEFINED || wind == VK_FORMAT_UNDEFINED)) return 0;
+     int kind = d->palette_size ? (d->skin4 ? KIND_SKINNED4 : KIND_SKINNED) : KIND_STATIC;
+     if (kind_skinned(kind) && !pal.buf) return 0;
+-    VkPipeline pipe = pipeline(VK_FORMAT_D32_SFLOAT, kind, uv, wind);
++    VkPipeline pipe = pipeline(gpu_format(0x34), kind, uv, wind);
+     if (pipe != *bound) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe), *bound = pipe;
+     vb[1] = vb[2] = vb[0], voff[1] = voff[0] + d->uv_offset, voff[2] = voff[0] + d->wind_offset;
+     vkCmdBindVertexBuffers2(cb, 0, kind_three(kind) ? 3 : 1, vb, voff, NULL, stride);
+-- 
+2.54.0.windows.1
+

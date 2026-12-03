@@ -1,7 +1,7 @@
-From 492dfbcd8c41ee96b30ea33b38a09ce4e56610f4 Mon Sep 17 00:00:00 2001
+From abb4a8aea40e8d883ef8ee87b8406b7d845b8b3a Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 3 Dec 2026 19:02:29 +0700
-Subject: [PATCH 8/8] Runtime: depth nudge on Android for the ground's G-buffer
+Subject: [PATCH 8/9] Runtime: depth nudge on Android for the ground's G-buffer
  program (Adreno shards on river banks)
 
 The game draws the same ground meshes in two passes and relies on equal depth to the bit; the Adreno 740 doesn't

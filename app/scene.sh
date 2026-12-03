@@ -39,9 +39,15 @@ echo "run $TAG: $SECS s"
 t=0; n=0; fin=-1
 while [ $t -lt "$SECS" ]; do
     sleep 3; t=$((t + 3))
-    log=$(timeout 20 "$ADB" "${S[@]}" logcat -d -s yw4) || { echo "HANG at ${t}s (the phone stopped answering): stopping the game"; "$ADB" "${S[@]}" shell am force-stop $PKG; break; }
+    # adb can fail now and then (two devices, USB): three failed reads in a row count as the phone not answering
+    log=""
+    for try in 1 2 3; do log=$(timeout 20 "$ADB" "${S[@]}" logcat -d -s yw4) && break; log=""; sleep 2; done
+    if [ -z "$log" ]; then
+        echo "HANG at ${t}s (the phone stopped answering): stopping the game"
+        "$ADB" "${S[@]}" shell am force-stop $PKG || true; break
+    fi
     if [ "${STOP_ON_HANG:-1}" = 1 ] && echo "$log" | grep -q -E "stall: frame [0-9]+: window present ([3-9][0-9]{2}|[0-9]{4,}).[0-9] ms"; then
-        echo "HANG at ${t}s: stopping the game"; "$ADB" "${S[@]}" shell am force-stop $PKG; break
+        echo "HANG at ${t}s: stopping the game"; "$ADB" "${S[@]}" shell am force-stop $PKG || true; break
     fi
     [ $fin -lt 0 ] && echo "$log" | grep -q "replay: finished" && fin=$t && echo "in the world at ${t}s"
     if [ $fin -ge 0 ] && [ $t -ge $((fin + ${AFTER:-15})) ]; then
@@ -49,6 +55,7 @@ while [ $t -lt "$SECS" ]; do
         "$ADB" "${S[@]}" exec-out screencap -p > "$OUT/shot.png"; n=1; echo "ran ${AFTER:-15}s in the world: OK"; break
     fi
 done
+set +e  # from here on: keep whatever can be fetched
 "$ADB" "${S[@]}" logcat -d > "$OUT/logcat.txt"
 grep -E " yw4 " "$OUT/logcat.txt" | grep -E "stall|leaves out|shadowskip|perf, last|interval ms|GPU busy|game work ms" | tail -12
 "$ADB" "${S[@]}" shell am force-stop $PKG
