@@ -1,7 +1,7 @@
-From d40ab6c6d5ff1ffef7a9d554720954f7fedffe25 Mon Sep 17 00:00:00 2001
+From c7aa0187152f2e566ed457e9a8b350454190a9cd Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 3 Dec 2026 20:01:59 +0700
-Subject: [PATCH 11/11] Runtime: image dumps (YW4_DUMP_IMAGE) read X8_D24 depth
+Subject: [PATCH 11/12] Runtime: image dumps (YW4_DUMP_IMAGE) read X8_D24 depth
  too
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

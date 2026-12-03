@@ -1,7 +1,7 @@
 From 4ee9f0d3f8475c45c55b9368489c04ba08ba4596 Mon Sep 17 00:00:00 2001
 From: ILFforever <hammymukura@gmail.com>
 Date: Thu, 3 Dec 2026 13:57:58 +0700
-Subject: [PATCH 05/11] Runtime: robust image access with robust buffer access
+Subject: [PATCH 05/12] Runtime: robust image access with robust buffer access
  (Android default)
 
 Tried for an Adreno 740 GPU hang in our shadow pass outdoors; it didn't fix that
