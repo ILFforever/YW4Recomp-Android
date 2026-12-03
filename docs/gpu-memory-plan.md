@@ -35,8 +35,17 @@ Open points:
 - **Heap bookkeeping.** The heap is reserved up front and committed as it grows (`loader.c`); a window mapped over
   it must stay "committed" in its page map and must not be decommitted under the GPU.
 
+## Size limits (probe v6, Adreno 740)
+
+- AHardwareBuffer: up to 384 MiB works; 512 MiB and more **crash the app** (not an error code), so never ask for
+  more than 256-384 MiB in one.
+- Opaque fd export: works up to the driver's 1024 MiB limit (allocation 34-212 ms).
+- Neither matters much: the windows are 64 KiB, and the copy path's own staging and upload buffers don't need a fixed
+  address at all, so they use plain Vulkan memory (type 6, cached, as fast as normal memory for the CPU).
+- Prefer opaque fd for the windows: no crash risk, and through our own `mmap` it reads as fast as normal memory even
+  though Vulkan calls its type uncached. AHardwareBuffer is the fallback for drivers without the fd export.
+
 ## Still to settle on the device
 
-- The biggest chunk (probe v6 size ladder), for the staging and upload buffers the copy path uses.
 - That the copy path's cost on a phone CPU is acceptable (on PC: about 0.5 ms a frame on the GPU worker in the busy
   town).
