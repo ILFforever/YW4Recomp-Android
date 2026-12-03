@@ -1,3 +1,4 @@
 # build output
 probe/out/
 *.log
+work/
