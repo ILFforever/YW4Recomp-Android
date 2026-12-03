@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- YW4 Recomp for Android. SDL's own activity (org.libsdl.app.SDLActivity) loads libSDL3.so and libmain.so and calls
+<!-- YW4 Recomp for Android. YW4Activity (SDL's SDLActivity + the touch controls) loads libSDL3.so and libmain.so and calls
      SDL_main (src/android_main.c). Based on SDL 3.4.18's android-project manifest. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.yw4recomp.game"
@@ -27,7 +27,7 @@
         android:enableOnBackInvokedCallback="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
         <activity
-            android:name="org.libsdl.app.SDLActivity"
+            android:name="dev.yw4recomp.game.YW4Activity"
             android:label="YW4 Recomp"
             android:alwaysRetainTaskState="true"
             android:launchMode="singleInstance"

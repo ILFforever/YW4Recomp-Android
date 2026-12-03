@@ -46,7 +46,7 @@ for f in (build.version_source, build.dlc_source, build.wheel_icons_source):
 # 1. runtime (upstream/runtime/src/*.c; the .cpp files are NVIDIA Streamline glue, PC only) + the Android entry
 n=0
 for src in "$UP"/runtime/src/*.c "$UP"/runtime/src/*.cpp "$GEN/build/version.c" "$GEN/build/dlc_known.c" \
-           "$GEN/build/wheel_icons.c" "$HERE/src/android_main.c"; do
+           "$GEN/build/wheel_icons.c" "$HERE"/src/*.c; do
     name=$(basename "${src%.*}")
     o="$OBJ/$name.o"
     if [ ! -f "$o" ] || [ "$src" -nt "$o" ] || [ "$UP/runtime/include" -nt "$o" ]; then
@@ -99,9 +99,9 @@ cp "$SDL/lib/arm64-v8a/libSDL3.so" "$OUT/lib/arm64-v8a/"
 cp "$T/../sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/lib/arm64-v8a/" 2>/dev/null || true
 echo "linked libmain.so ($(du -h "$OUT/lib/arm64-v8a/libmain.so" | cut -f1)) from $GAME_OBJS game objects"
 
-# 5. Java: SDL's glue (org.libsdl.app), unchanged
-find "$SDL/java" -name '*.java' | sed 's/.*/"&"/' > "$OUT/java.list"
-"$JAVA_HOME/bin/javac.exe" -nowarn -source 11 -target 11 -classpath "$JAR" -d "$OUT/classes" @"$OUT/java.list"
+# 5. Java: SDL's glue (org.libsdl.app, unchanged) and ours (the activity, the touch controls)
+find "$SDL/java" "$HERE/java" -name '*.java' | sed 's/.*/"&"/' > "$OUT/java.list"  # SDL's glue + ours
+"$JAVA_HOME/bin/javac.exe" -encoding UTF-8 -nowarn -source 11 -target 11 -classpath "$JAR" -d "$OUT/classes" @"$OUT/java.list"
 (cd "$OUT/classes" && "$B/d8.bat" --min-api 29 --lib "$JAR" --output "$OUT/dex" $(find . -name '*.class'))
 
 # 6. APK
