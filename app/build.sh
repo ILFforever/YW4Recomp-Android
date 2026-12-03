@@ -2,9 +2,8 @@
 # Builds the YW4 Recomp Android app (arm64) without Gradle, like probe/build.sh.
 #
 # Inputs (none of them in git):
-#   MAIN    the main YW4Recomp checkout that holds the player's generated game code: $MAIN/work/recomp/*.c and the
-#           small generated sources in $MAIN/work/build (version.c, dlc_known.c, wheel_icons.c)
-#   work/build/obj-game/*.o   the game code compiled for arm64 (compile_game below, or a separate run)
+#   work/up/recomp/           the player's generated game code, made from upstream/ itself so it matches the runtime:
+#                             upstream/config.local.toml (work_dir = work/up) + `python -m recomp.translate` there
 #   work/deps/sdl3-android/   SDL 3.4.18 for Android: lib/arm64-v8a/libSDL3.so, include/, java/
 # The runtime is upstream/ (the main repo as a submodule, branch android).
 #
@@ -12,9 +11,13 @@
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+if command -v cygpath >/dev/null; then  # Git Bash: C:/... paths, which the Windows tools (clang, aapt2) understand
+    HERE="$(cygpath -m "$HERE")"
+    ROOT="$(cygpath -m "$ROOT")"
+fi
 UP="$ROOT/upstream"
-MAIN="${MAIN:-C:/Users/paeki/OneDrive/Desktop/Yokai Watch 4 De comp}"
 W="$ROOT/work"
+GEN="$W/up"  # upstream's work_dir
 SDK="$LOCALAPPDATA/Android/Sdk"
 NDK="$SDK/ndk/30.0.16248370"
 T="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin"
@@ -27,20 +30,34 @@ OBJ="$W/build/obj-runtime"
 CC="$T/clang.exe"
 TARGET=(--target=aarch64-linux-android29 -march=armv8.2-a)
 CFLAGS=(-std=c11 -O2 -ffp-contract=off -D_GNU_SOURCE -Wall -Wno-unused-label -fPIC)
-INC=(-I"$UP/runtime/include" -I"$MAIN/work/recomp" -I"$UP/third_party/vulkan/include" -I"$UP/third_party/stb" -I"$SDL/include")
+INC=(-I"$UP/runtime/include" -I"$GEN/recomp" -I"$UP/third_party/vulkan/include" -I"$UP/third_party/stb" -I"$SDL/include")
 
-mkdir -p "$OUT/lib/arm64-v8a" "$OBJ/musl" "$OUT/classes" "$OUT/dex"
+mkdir -p "$OUT/lib/arm64-v8a" "$OBJ/musl" "$OUT/classes" "$OUT/dex" "$W/build/obj-game"
+[ -f "$GEN/recomp/image_info.c" ] || { echo "no generated game code in $GEN/recomp: run python -m recomp.translate in upstream/" >&2; exit 1; }
+
+# 0. the small generated sources recomp.build makes (version, the DLC table, the shortcut wheel's icons)
+(cd "$UP" && python -c "
+from recomp import build
+from tools.yw4 import config
+cfg = config.load()
+for f in (build.version_source, build.dlc_source, build.wheel_icons_source):
+    print(f(cfg))")
 
 # 1. runtime (upstream/runtime/src/*.c; the .cpp files are NVIDIA Streamline glue, PC only) + the Android entry
 n=0
-for src in "$UP"/runtime/src/*.c "$MAIN/work/build/version.c" "$MAIN/work/build/dlc_known.c" \
-           "$MAIN/work/build/wheel_icons.c" "$HERE/src/android_main.c"; do
-    name=$(basename "$src" .c)
+for src in "$UP"/runtime/src/*.c "$UP"/runtime/src/*.cpp "$GEN/build/version.c" "$GEN/build/dlc_known.c" \
+           "$GEN/build/wheel_icons.c" "$HERE/src/android_main.c"; do
+    name=$(basename "${src%.*}")
     o="$OBJ/$name.o"
     if [ ! -f "$o" ] || [ "$src" -nt "$o" ] || [ "$UP/runtime/include" -nt "$o" ]; then
         extra=()
         [ "$name" = "main" ] && extra=(-Dmain=yw4_main)
-        "$CC" "${TARGET[@]}" -c "${CFLAGS[@]}" "${extra[@]}" "${INC[@]}" "$src" -o "$o"
+        if [ "${src##*.}" = "cpp" ]; then  # as recomp.build: no exceptions or RTTI, so no C++ runtime library
+            "$CC" "${TARGET[@]}" -x c++ -c -std=c++17 -O2 -ffp-contract=off -Wall -fno-exceptions -fno-rtti -fPIC \
+                "${INC[@]}" "$src" -o "$o"
+        else
+            "$CC" "${TARGET[@]}" -c "${CFLAGS[@]}" "${extra[@]}" "${INC[@]}" "$src" -o "$o"
+        fi
         n=$((n + 1))
     fi
 done
@@ -60,7 +77,18 @@ done
 echo "musl: $n file(s) compiled"
 [ -n "$ONLY_COMPILE" ] && exit 0
 
-# 3. link libmain.so: the runtime, musl, the game code. SDL loads it and calls SDL_main (android_main.c).
+# 3. the game code (work/up/recomp/*.c), 4 at a time: the biggest file takes ~200 s and ~1 GB
+export CC GEN
+export TARGET_S="${TARGET[*]}" UPINC="$UP/runtime/include" GAMEOBJ="$W/build/obj-game"
+ls "$GEN"/recomp/*.c | xargs -P 4 -I{} bash -c '
+    src="{}"; o="$GAMEOBJ/$(basename "$src" .c).o"
+    if [ ! -f "$o" ] || [ "$src" -nt "$o" ]; then
+        "$CC" $TARGET_S -c -fPIC -std=c11 -O2 -ffp-contract=off -D_GNU_SOURCE -Wall -Wno-unused-label \
+            -I"$UPINC" -I"$GEN/recomp" "$src" -o "$o" || { echo "FAILED $src" >&2; exit 255; }
+    fi'
+echo "game code: $(ls "$W"/build/obj-game/*.o | wc -l) object(s)"
+
+# 4. link libmain.so: the runtime, musl, the game code. SDL loads it and calls SDL_main (android_main.c).
 GAME_OBJS=$(ls "$W"/build/obj-game/*.o | wc -l)
 [ "$GAME_OBJS" -gt 0 ] || { echo "no game objects in work/build/obj-game" >&2; exit 1; }
 RSP="$OUT/link.rsp"
@@ -71,12 +99,12 @@ cp "$SDL/lib/arm64-v8a/libSDL3.so" "$OUT/lib/arm64-v8a/"
 cp "$T/../sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/lib/arm64-v8a/" 2>/dev/null || true
 echo "linked libmain.so ($(du -h "$OUT/lib/arm64-v8a/libmain.so" | cut -f1)) from $GAME_OBJS game objects"
 
-# 4. Java: SDL's glue (org.libsdl.app), unchanged
-find "$SDL/java" -name '*.java' > "$OUT/java.list"
+# 5. Java: SDL's glue (org.libsdl.app), unchanged
+find "$SDL/java" -name '*.java' | sed 's/.*/"&"/' > "$OUT/java.list"
 "$JAVA_HOME/bin/javac.exe" -nowarn -source 11 -target 11 -classpath "$JAR" -d "$OUT/classes" @"$OUT/java.list"
-"$B/d8.bat" --min-api 29 --lib "$JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+(cd "$OUT/classes" && "$B/d8.bat" --min-api 29 --lib "$JAR" --output "$OUT/dex" $(find . -name '*.class'))
 
-# 5. APK
+# 6. APK
 "$B/aapt2.exe" link --manifest "$HERE/AndroidManifest.xml" -I "$JAR" -o "$OUT/base.apk"
 (cd "$OUT" && python -c "
 import zipfile, os
