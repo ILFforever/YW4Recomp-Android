@@ -1,0 +1,108 @@
+/* The Android entry point (YW4Recomp-Android).
+ *
+ * SDL's Java side (SDLActivity) loads libSDL3.so and libmain.so, then calls SDL_main here on its own thread. We set up
+ * what the PC gets from its launcher and command line, then run the runtime's own main(), compiled as yw4_main
+ * (build.sh: -Dmain=yw4_main for main.c only, so the runtime itself is unchanged).
+ *
+ * Folders, all inside the app's own folder on shared storage (Android/data/<package>/files: no storage permission
+ * needed, reachable over USB file transfer):
+ *   <files>/exefs, <files>/romfs   the player's own dump (ExeFS: main + sdk, RomFS: the game data)
+ *   <files>/save                   save data (created if missing)
+ *   <files>/work/...               the runtime's home (YW4_HOME): shaders, logs, pipeline cache
+ *
+ * stderr and stdout go to logcat (tag "yw4") as well: the runtime's log (log.c) copies stderr into its file and on to
+ * whatever fd 2 was before it started, which is our pipe. */
+#include <android/log.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <SDL3/SDL.h>
+
+int yw4_main(int argc, char **argv);
+
+static int log_fd[2];
+
+static void *log_thread(void *arg) {
+    (void)arg;
+    char buf[2048];
+    size_t have = 0;
+    for (;;) {
+        ssize_t n = read(log_fd[0], buf + have, sizeof buf - 1 - have);
+        if (n <= 0) break;
+        have += (size_t)n;
+        buf[have] = 0;
+        char *start = buf, *nl;
+        while ((nl = strchr(start, '\n'))) {
+            *nl = 0;
+            __android_log_write(ANDROID_LOG_INFO, "yw4", start);
+            start = nl + 1;
+        }
+        have = strlen(start);
+        memmove(buf, start, have + 1);
+        if (have == sizeof buf - 1) {  /* a line longer than the buffer: send it in parts */
+            __android_log_write(ANDROID_LOG_INFO, "yw4", buf);
+            have = 0;
+        }
+    }
+    return NULL;
+}
+
+static void log_to_logcat(void) {
+    if (pipe(log_fd) != 0) return;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    dup2(log_fd[1], 1);
+    dup2(log_fd[1], 2);
+    pthread_t t;
+    pthread_create(&t, NULL, log_thread, NULL);
+    pthread_detach(t);
+}
+
+static int is_dir(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void make_dir(const char *p) {
+    if (mkdir(p, 0770) != 0 && errno != EEXIST) fprintf(stderr, "yw4-android: cannot create %s: %s\n", p, strerror(errno));
+}
+
+__attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
+    (void)argc, (void)argv;
+    log_to_logcat();
+    const char *files = SDL_GetAndroidExternalStoragePath();
+    if (!files) {
+        fprintf(stderr, "yw4-android: no external storage path: %s\n", SDL_GetError());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "YW4 Recomp", "The app's storage folder isn't available.", NULL);
+        return 1;
+    }
+    static char exefs[1024], romfs[1024], save[1024], work[1024];
+    snprintf(exefs, sizeof exefs, "%s/exefs", files);
+    snprintf(romfs, sizeof romfs, "%s/romfs", files);
+    snprintf(save, sizeof save, "%s/save", files);
+    snprintf(work, sizeof work, "%s/work", files);
+    make_dir(files);
+    make_dir(save);
+    make_dir(work);
+    fprintf(stderr, "yw4-android: files folder %s\n", files);
+    if (!is_dir(exefs) || !is_dir(romfs)) {
+        char msg[1600];
+        snprintf(msg, sizeof msg,
+                 "The game files aren't there yet.\n\nCopy your own dump into the app's folder:\n%s\n\n"
+                 "  exefs/  (main, sdk)\n  romfs/  (the game data)\n\nThen start the app again.", files);
+        fprintf(stderr, "yw4-android: missing %s or %s\n", exefs, romfs);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "YW4 Recomp", msg, NULL);
+        return 1;
+    }
+    setenv("YW4_HOME", files, 1); /* the runtime chdirs here: work/... paths resolve inside it */
+    static char *args[5];
+    args[0] = "yw4", args[1] = exefs, args[2] = romfs, args[3] = save, args[4] = NULL;
+    int rc = yw4_main(4, args);
+    fprintf(stderr, "yw4-android: the runtime returned %d\n", rc);
+    return rc;
+}
