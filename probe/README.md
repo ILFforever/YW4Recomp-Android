@@ -14,6 +14,12 @@ What it checks:
   *is* GPU memory, the way around a missing `VK_EXT_external_memory_host`)? Tries mremap, dma-buf and opaque fd,
   checks a GPU round trip, measures CPU speed on that memory.
 
+## If it crashes
+
+Every step is written to `files/journal.txt` as it runs. Open the app again after a crash: it names the step that
+crashed (with that step's last output lines), skips it from then on, and runs the rest. "Forget crashes" clears the
+skip list and runs everything again.
+
 ## Build
 
 Needs the Android SDK with NDK 27.0.12077973 and build-tools 35.0.0, and Android Studio's JDK (paths at the top of

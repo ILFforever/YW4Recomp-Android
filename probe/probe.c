@@ -28,6 +28,10 @@
 static char report[32768];
 static size_t report_len;
 
+#ifndef PROBE_EXE
+static void journal_line(char kind, const char *text);
+#endif
+
 void out(const char *fmt, ...) {
     char buf[512];
     va_list ap;
@@ -42,6 +46,9 @@ void out(const char *fmt, ...) {
 #endif
     int n = snprintf(report + report_len, sizeof report - report_len, "%s\n", buf);
     if (n > 0 && report_len + (size_t)n < sizeof report) report_len += (size_t)n;
+#ifndef PROBE_EXE
+    journal_line('L', buf);
+#endif
 }
 
 /* Reserve [addr, addr+size) exactly, as loader.c does. Returns 1 if it worked (and unmaps it again unless keep). */
@@ -139,6 +146,104 @@ extern int gpu_missing_must;
 extern char gpu_summary[];
 void share_probe(void);
 extern char share_summary[];
+#include <fcntl.h>
+#include <unistd.h>
+
+/* Crash journal (v5.1): every report line and every step's begin/end go to files/journal.txt as they happen. A step
+ * with a begin but no end on the next start crashed the app: it joins files/skip.txt and is skipped from then on, so
+ * one crashing try can't hide the results of the others. */
+static char journal_path[512], skip_path[512];
+static char skip_names[2048];  /* one name per line */
+static char crashed_list[512]; /* skipped this run, for the verdict */
+
+static void journal_line(char kind, const char *text) {
+    if (!journal_path[0]) return;
+    int fd = open(journal_path, O_WRONLY | O_APPEND | O_CREAT, 0600);
+    if (fd < 0) return;
+    char line[600];
+    int n = snprintf(line, sizeof line, "%c %s\n", kind, text);
+    if (n > 0) write(fd, line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+    close(fd);
+}
+
+static int read_file(const char *path, char *buf, size_t cap) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    buf[n > 0 ? n : 0] = 0;
+    return n > 0;
+}
+
+static int in_skip_list(const char *name) {
+    size_t l = strlen(name);
+    for (const char *p = skip_names; (p = strstr(p, name)); p += l)
+        if ((p == skip_names || p[-1] == '\n') && (p[l] == '\n' || p[l] == 0)) return 1;
+    return 0;
+}
+
+/* Returns 0 (and reports it) if this step crashed the app on an earlier run. */
+int step_begin(const char *name) {
+    if (in_skip_list(name)) {
+        out("  [%s] SKIPPED: it crashed the app on an earlier run", name);
+        size_t l = strlen(crashed_list);
+        snprintf(crashed_list + l, sizeof crashed_list - l, "%s%s", l ? ", " : "", name);
+        return 0;
+    }
+    journal_line('B', name);
+    return 1;
+}
+
+void step_end(const char *name) { journal_line('E', name); }
+
+/* Called by Main.java before run(): where the journal lives; finds last run's crashed step. */
+JNIEXPORT jstring JNICALL Java_dev_yw4recomp_probe_Main_setDir(JNIEnv *env, jclass cls, jstring jdir, jboolean forget) {
+    (void)cls;
+    const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
+    snprintf(journal_path, sizeof journal_path, "%s/journal.txt", dir);
+    snprintf(skip_path, sizeof skip_path, "%s/skip.txt", dir);
+    (*env)->ReleaseStringUTFChars(env, jdir, dir);
+    if (forget) unlink(skip_path);
+
+    static char old[65536];
+    char crashed[128] = "", last_lines[2048] = "";
+    if (read_file(journal_path, old, sizeof old)) {
+        char pending[128] = "";
+        for (char *line = strtok(old, "\n"); line; line = strtok(NULL, "\n")) {
+            if (line[0] == 'B' && line[1] == ' ') {  /* a step starts: only its own lines are kept */
+                snprintf(pending, sizeof pending, "%s", line + 2);
+                last_lines[0] = 0;
+            } else if (line[0] == 'E' && line[1] == ' ' && !strcmp(pending, line + 2)) {
+                pending[0] = 0;
+            } else if (line[0] == 'L' && pending[0]) {  /* the crashed step's own lines, last ones kept */
+                size_t l = strlen(last_lines);
+                if (l > sizeof last_lines - 200) {  /* full: drop whole lines from the front */
+                    char *cut = strchr(last_lines + 600, '\n');
+                    if (cut) memmove(last_lines, cut + 1, strlen(cut + 1) + 1);
+                    else last_lines[0] = 0;
+                }
+                snprintf(last_lines + strlen(last_lines), sizeof last_lines - strlen(last_lines), "    | %s\n", line + 2);
+            }
+        }
+        if (pending[0]) {
+            snprintf(crashed, sizeof crashed, "%s", pending);
+            int fd = open(skip_path, O_WRONLY | O_APPEND | O_CREAT, 0600);
+            if (fd >= 0) {
+                write(fd, pending, strlen(pending));
+                write(fd, "\n", 1);
+                close(fd);
+            }
+        }
+    }
+    read_file(skip_path, skip_names, sizeof skip_names);
+    unlink(journal_path);
+    char msg[2400];
+    if (crashed[0]) snprintf(msg, sizeof msg, "Last run crashed in step: %s\n%s", crashed, last_lines);
+    else msg[0] = 0;
+    if (crashed[0]) journal_line('L', msg);
+    return (*env)->NewStringUTF(env, msg);
+}
+
 __attribute__((constructor)) static void early(void) { probe("app process: library load (earliest)"); }
 
 /* Called by Main.java: runs the probe again with the app fully up and returns everything as text. */
@@ -146,15 +251,16 @@ JNIEXPORT jstring JNICALL Java_dev_yw4recomp_probe_Main_run(JNIEnv *env, jclass 
     (void)cls;
     struct utsname u;
     if (uname(&u) == 0) out("kernel %s, machine %s", u.release, u.machine);
-    probe("app process: screen open");
-    gpu_probe();
+    if (step_begin("memory layout")) probe("app process: screen open"), step_end("memory layout");
+    if (step_begin("GPU features")) gpu_probe(), step_end("GPU features");
     share_probe();
-    out("PROBE DONE (v5)");
+    out("PROBE DONE (v5.1)");
     out("VERDICT memory: today's layout %s | 24 GiB trimmed %s | moved lower %s", verdict_now ? "FITS" : "CLASHES",
         verdict_trim ? "FITS" : "CLASHES", verdict_low ? "FITS" : "CLASHES");
     if (gpu_missing_must) out("VERDICT GPU: missing %s", gpu_summary);
     else out("VERDICT GPU: has everything the runtime needs today");
     out("VERDICT GPU memory at the game address: %s", share_summary);
+    if (crashed_list[0]) out("VERDICT crashed the app (skipped this run): %s", crashed_list);
     return (*env)->NewStringUTF(env, report);
 }
 #endif

@@ -28,6 +28,8 @@
 #include <vulkan/vulkan.h>
 
 void out(const char *fmt, ...);
+int step_begin(const char *name);
+void step_end(const char *name);
 char share_summary[256];
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -542,7 +544,13 @@ static void big_alloc(void) {
 void share_probe(void) {
     out("=== GPU memory at a fixed address (v5) ===");
     snprintf(share_summary, sizeof share_summary, "no Vulkan");
-    if (setup()) {
+    if (!step_begin("Vulkan setup for memory tests")) {
+        snprintf(share_summary, sizeof share_summary, "not tested (Vulkan setup crashed before)");
+        return;
+    }
+    int failed = setup();
+    step_end("Vulkan setup for memory tests");
+    if (failed) {
         out("Vulkan setup failed");
         return;
     }
@@ -560,14 +568,16 @@ void share_probe(void) {
     mmap((void *)(uintptr_t)TARGET_BASE, (uint64_t)NSLOTS << 30, PROT_NONE,
          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     ok_list[0] = 0;
-    try_mremap(1);
-    try_mremap(0);
-    try_opaque(1);
-    try_opaque(0);
-    try_ahb_fd();
-    try_ahb_lock();
+    /* each try is a crash-journal step (probe.c): one that crashed the app before is skipped. The riskiest
+     * (gralloc's mapping moved behind its back) goes last. */
+    if (step_begin("1c mremap cached")) try_mremap(1), step_end("1c mremap cached");
+    if (step_begin("1u mremap uncached")) try_mremap(0), step_end("1u mremap uncached");
+    if (step_begin("2c opaque fd cached")) try_opaque(1), step_end("2c opaque fd cached");
+    if (step_begin("2u opaque fd uncached")) try_opaque(0), step_end("2u opaque fd uncached");
+    if (step_begin("3 AHardwareBuffer fd")) try_ahb_fd(), step_end("3 AHardwareBuffer fd");
+    if (step_begin("big allocations")) big_alloc(), step_end("big allocations");
+    if (step_begin("4 AHardwareBuffer lock+mremap")) try_ahb_lock(), step_end("4 AHardwareBuffer lock+mremap");
     munmap((void *)(uintptr_t)TARGET_BASE, (uint64_t)NSLOTS << 30);
-    big_alloc();
     snprintf(share_summary, sizeof share_summary, "%s", ok_list[0] ? ok_list : "NONE worked");
     vkDestroyCommandPool(dev, cpool, NULL);
     vkDestroyDevice(dev, NULL);
