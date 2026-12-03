@@ -1,7 +1,7 @@
 From 0591c5669f0e54912f5ce04e9143b8955f92188e Mon Sep 17 00:00:00 2001
 From: ILFforever <hammymukura@gmail.com>
 Date: Thu, 3 Dec 2026 17:05:46 +0700
-Subject: [PATCH 7/9] Runtime: depth bounds test off again after each shadow
+Subject: [PATCH 07/10] Runtime: depth bounds test off again after each shadow
  pipeline bind (Adreno GPU reset outdoors)
 
 The Adreno 740 driver reset the GPU every frame outdoors with our shadow pass. Narrowed on the phone:

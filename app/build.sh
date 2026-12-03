@@ -55,25 +55,9 @@ cfg = config.load()
 for f in (build.version_source, build.dlc_source, build.wheel_icons_source):
     print(f(cfg))")
 
-# 1. runtime (upstream/runtime/src/*.c; the .cpp files are NVIDIA Streamline glue, PC only) + the Android entry
-n=0
-for src in "$UP"/runtime/src/*.c "$UP"/runtime/src/*.cpp "$GEN/build/version.c" "$GEN/build/dlc_known.c" \
-           "$GEN/build/wheel_icons.c" "$HERE"/src/*.c; do
-    name=$(basename "${src%.*}")
-    o="$OBJ/$name.o"
-    if [ ! -f "$o" ] || [ "$src" -nt "$o" ] || [ "$UP/runtime/include" -nt "$o" ]; then
-        extra=()
-        [ "$name" = "main" ] && extra=(-Dmain=yw4_main)
-        if [ "${src##*.}" = "cpp" ]; then  # as recomp.build: no exceptions or RTTI, so no C++ runtime library
-            "$CC" "${TARGET[@]}" -x c++ -c -std=c++17 -O2 -ffp-contract=off -Wall -fno-exceptions -fno-rtti -fPIC \
-                "${INC[@]}" "$src" -o "$o"
-        else
-            "$CC" "${TARGET[@]}" -c "${CFLAGS[@]}" "${extra[@]}" "${INC[@]}" "$src" -o "$o"
-        fi
-        n=$((n + 1))
-    fi
-done
-echo "runtime: $n file(s) compiled"
+# 1. runtime (upstream/runtime/src/*.c; the .cpp files are NVIDIA Streamline glue, PC only) + the Android entry:
+# 8 at a time, rebuilt by content (hashes), not by date (app/compile_runtime.py)
+python "$HERE/compile_runtime.py" "$OBJ" "$UP/runtime" "$HERE/src" "$CC" --target "${TARGET[@]}" --cflags "${CFLAGS[@]}"     --inc "${INC[@]}" -- "$UP"/runtime/src/*.c "$UP"/runtime/src/*.cpp "$GEN/build/version.c"     "$GEN/build/dlc_known.c" "$GEN/build/wheel_icons.c" "$HERE"/src/*.c
 
 # 2. musl's math (decision 0013), with the flags its results were checked with
 MUSL="$UP/third_party/musl"

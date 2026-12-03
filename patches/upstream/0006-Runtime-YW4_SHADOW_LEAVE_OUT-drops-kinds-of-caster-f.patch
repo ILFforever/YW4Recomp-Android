@@ -1,8 +1,8 @@
 From 5d444c74638a47bfefbdddc977b1ff1020d6eefe Mon Sep 17 00:00:00 2001
 From: ILFforever <hammymukura@gmail.com>
 Date: Thu, 3 Dec 2026 15:41:03 +0700
-Subject: [PATCH 6/9] Runtime: YW4_SHADOW_LEAVE_OUT drops kinds of caster from
- our shadow pass; per-kind counts in the skip log
+Subject: [PATCH 06/10] Runtime: YW4_SHADOW_LEAVE_OUT drops kinds of caster
+ from our shadow pass; per-kind counts in the skip log
 
 For the Adreno 740 hang with our shadow pass outdoors (work/tasks/stages-out-of-range-read.md): one
 phone run per kind tells which draw the driver chokes on. Vulkan validation on PC (outdoor late-game save,

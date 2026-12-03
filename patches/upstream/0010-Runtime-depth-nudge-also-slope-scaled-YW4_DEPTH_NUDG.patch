@@ -1,0 +1,62 @@
+From b1d7df74715de30343423cd386a4a2b09e42c766 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 19:52:41 +0700
+Subject: [PATCH 10/10] Runtime: depth nudge also slope-scaled
+ (YW4_DEPTH_NUDGE_SLOPE, default 2)
+
+The shards came back after some camera moves (owner): a constant bias alone is too small at steep angles.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/gpu_draw.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/src/gpu_draw.c b/runtime/src/gpu_draw.c
+index a98caeb..17e3f75 100644
+--- a/runtime/src/gpu_draw.c
++++ b/runtime/src/gpu_draw.c
+@@ -3047,10 +3047,12 @@ static inline int draw_layout(VkCommandBuffer cb, GpuState *s, const CmdRec *r,
+      * the same ground meshes in two passes and relies on both getting the same depth to the bit; NVIDIA does, the
+      * Adreno 740 doesn't, and the first pass (fs 5d11b7de, G-buffer) then showed through as flat green shards on the
+      * river banks (2026-12-03; precise maths in the vertex programs did not help). YW4_DEPTH_NUDGE=<units> (default 400
+-     * on Android, 0 = off; elsewhere off), YW4_DEPTH_NUDGE_FS=<hex key>[,...] the programs. */
++     * on Android, 0 = off; elsewhere off), YW4_DEPTH_NUDGE_FS=<hex key>[,...] the programs. A constant bias alone was
++     * too small at steep angles (the shards came back after some camera moves, owner): YW4_DEPTH_NUDGE_SLOPE=<factor>
++     * adds the slope-scaled part (default 2). */
+     {
+         static int read;
+-        static float units;
++        static float units, slope;
+         static uint64_t keys[8];
+         static int nkeys;
+         if (!read) {
+@@ -3061,21 +3063,23 @@ static inline int draw_layout(VkCommandBuffer cb, GpuState *s, const CmdRec *r,
+ #else
+             units = e ? (float)atof(e) : 0.0f;
+ #endif
++            const char *sl = getenv("YW4_DEPTH_NUDGE_SLOPE");
++            slope = sl ? (float)atof(sl) : 2.0f;
+             const char *k = getenv("YW4_DEPTH_NUDGE_FS");
+             char buf[256];
+             snprintf(buf, sizeof buf, "%s", k ? k : "5d11b7de21f1e2f7");
+             for (char *t = strtok(buf, ", "); t && nkeys < 8; t = strtok(NULL, ", "))
+                 keys[nkeys++] = strtoull(t, NULL, 16);
+             if (units != 0.0f)
+-                fprintf(stderr, "yw4: gpu: depth nudge %g units on %d fragment program(s) (YW4_DEPTH_NUDGE)\n",
+-                        (double)units, nkeys);
++                fprintf(stderr, "yw4: gpu: depth nudge %g units, slope %g, on %d fragment program(s) (YW4_DEPTH_NUDGE)\n",
++                        (double)units, (double)slope, nkeys);
+         }
+         const Shader *fs = g->sh[ST_FRAG];
+         if (units != 0.0f && fs && depth != VK_FORMAT_UNDEFINED)
+             for (int i = 0; i < nkeys; i++)
+                 if (fs->key == keys[i]) {
+                     vkCmdSetDepthBiasEnable(cb, VK_TRUE);
+-                    vkCmdSetDepthBias(cb, units, 0.0f, 0.0f);
++                    vkCmdSetDepthBias(cb, units, 0.0f, slope);
+                     gpu_dynamic_forget();  /* the next draw sets its own bias again */
+                     break;
+                 }
+-- 
+2.54.0.windows.1
+
