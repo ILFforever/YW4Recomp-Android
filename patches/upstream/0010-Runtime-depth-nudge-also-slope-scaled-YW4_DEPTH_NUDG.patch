@@ -1,7 +1,7 @@
-From b1d7df74715de30343423cd386a4a2b09e42c766 Mon Sep 17 00:00:00 2001
+From 59774cd3cdb18c5851f796ba44ee910b5cabad37 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 3 Dec 2026 19:52:41 +0700
-Subject: [PATCH 10/10] Runtime: depth nudge also slope-scaled
+Subject: [PATCH 10/11] Runtime: depth nudge also slope-scaled
  (YW4_DEPTH_NUDGE_SLOPE, default 2)
 
 The shards came back after some camera moves (owner): a constant bias alone is too small at steep angles.

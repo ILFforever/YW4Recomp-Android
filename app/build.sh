@@ -59,30 +59,18 @@ for f in (build.version_source, build.dlc_source, build.wheel_icons_source):
 # 8 at a time, rebuilt by content (hashes), not by date (app/compile_runtime.py)
 python "$HERE/compile_runtime.py" "$OBJ" "$UP/runtime" "$HERE/src" "$CC" --target "${TARGET[@]}" --cflags "${CFLAGS[@]}"     --inc "${INC[@]}" -- "$UP"/runtime/src/*.c "$UP"/runtime/src/*.cpp "$GEN/build/version.c"     "$GEN/build/dlc_known.c" "$GEN/build/wheel_icons.c" "$HERE"/src/*.c
 
-# 2. musl's math (decision 0013), with the flags its results were checked with
+# 2. musl's math (decision 0013), with the flags its results were checked with (by date, app/compile_dated.py)
 MUSL="$UP/third_party/musl"
-n=0
-for src in "$MUSL"/src/math/*.c; do
-    o="$OBJ/musl/$(basename "$src" .c).o"
-    if [ ! -f "$o" ] || [ "$src" -nt "$o" ]; then
-        "$CC" "${TARGET[@]}" -c -fPIC -std=c99 -O2 -ffp-contract=off -fno-builtin -frounding-math \
-            -include "$MUSL/yw4/glue.h" -I"$MUSL/yw4" -I"$MUSL/src/internal" "$src" -o "$o"
-        n=$((n + 1))
-    fi
-done
-echo "musl: $n file(s) compiled"
+r=$(python "$HERE/compile_dated.py" 8 "$OBJ/musl" "$CC" "${TARGET[@]}" -c -fPIC -std=c99 -O2 -ffp-contract=off \
+    -fno-builtin -frounding-math -include "$MUSL/yw4/glue.h" -I"$MUSL/yw4" -I"$MUSL/src/internal" {src} -o {o} \
+    -- "glob:$MUSL/src/math/*.c") || { echo "musl: a file failed to compile" >&2; exit 1; }
+echo "musl: $r"
 [ -n "$ONLY_COMPILE" ] && exit 0
 
-# 3. the game code (work/up/recomp/*.c), 4 at a time: the biggest file takes ~200 s and ~1 GB
-export CC GEN
-export TARGET_S="${TARGET[*]}" UPINC="$UP/runtime/include" GAMEOBJ="$GAMEOBJ_DIR"
-ls "$GEN"/recomp/*.c | xargs -P 4 -I{} bash -c '
-    src="{}"; o="$GAMEOBJ/$(basename "$src" .c).o"
-    if [ ! -f "$o" ] || [ "$src" -nt "$o" ]; then
-        "$CC" $TARGET_S -c -fPIC -std=c11 -O2 -ffp-contract=off -D_GNU_SOURCE -Wall -Wno-unused-label \
-            -I"$UPINC" -I"$GEN/recomp" "$src" -o "$o" || { echo "FAILED $src" >&2; exit 255; }
-    fi'
-echo "game code: $(ls "$GAMEOBJ_DIR"/*.o | wc -l) object(s)"
+# 3. the game code (work/up/recomp/*.c), 4 at a time (the biggest file takes ~200 s and ~1 GB), by date
+r=$(python "$HERE/compile_dated.py" 4 "$GAMEOBJ_DIR" "$CC" "${TARGET[@]}" -c -fPIC -std=c11 -O2 -ffp-contract=off \
+    -D_GNU_SOURCE -Wall -Wno-unused-label -I"$UP/runtime/include" -I"$GEN/recomp" {src} -o {o} -- "glob:$GEN/recomp/*.c") || { echo "game code: a file failed to compile" >&2; exit 1; }
+echo "game code: $r"
 
 # 4. link libmain.so: the runtime, musl, the game code. SDL loads it and calls SDL_main (android_main.c).
 GAME_OBJS=$(ls "$GAMEOBJ_DIR"/*.o | wc -l)

@@ -1,0 +1,27 @@
+From d40ab6c6d5ff1ffef7a9d554720954f7fedffe25 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 20:01:59 +0700
+Subject: [PATCH 11/11] Runtime: image dumps (YW4_DUMP_IMAGE) read X8_D24 depth
+ too
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/gpu.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index e73b094..6077f76 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -3446,7 +3446,7 @@ static void dump_images(uint64_t frame) {
+             int depth = g->aspect & VK_IMAGE_ASPECT_DEPTH_BIT;
+             int half = g->format == VK_FORMAT_R16G16B16A16_SFLOAT, packed = g->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+             uint32_t bpp = depth ? (g->format == VK_FORMAT_D16_UNORM ? 2 : 4) : half ? 8 : 4;
+-            int d24 = g->format == VK_FORMAT_D24_UNORM_S8_UINT;
++            int d24 = g->format == VK_FORMAT_D24_UNORM_S8_UINT || g->format == VK_FORMAT_X8_D24_UNORM_PACK32;
+             if (depth && !d24 && g->format != VK_FORMAT_D32_SFLOAT && g->format != VK_FORMAT_D16_UNORM &&
+                 g->format != VK_FORMAT_D32_SFLOAT_S8_UINT) { fprintf(stderr, "yw4: image %#" PRIx64 ": depth format %d not dumped\n", addr, (int)g->format); continue; }
+             if (!depth && !half && !packed && g->format != VK_FORMAT_R8G8B8A8_UNORM && g->format != VK_FORMAT_R8G8B8A8_SRGB) { fprintf(stderr, "yw4: image %#" PRIx64 ": format %d not dumped\n", addr, (int)g->format); continue; }
+-- 
+2.54.0.windows.1
+

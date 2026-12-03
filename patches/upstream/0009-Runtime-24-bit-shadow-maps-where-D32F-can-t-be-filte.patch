@@ -1,7 +1,7 @@
-From d12e96b83472952059676ebd2aec6d7e54cf2de0 Mon Sep 17 00:00:00 2001
+From 74d3ebb03828e94b078d2072370fa13abd5ad2b1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 3 Dec 2026 19:50:40 +0700
-Subject: [PATCH 09/10] Runtime: 24-bit shadow maps where D32F can't be
+Subject: [PATCH 09/11] Runtime: 24-bit shadow maps where D32F can't be
  filtered; 3D at 720 or 540 lines (Android)
 
 The Adreno 740 has no linear filtering for D32_SFLOAT, which the game's shadow maps are read with (linear + compare):
