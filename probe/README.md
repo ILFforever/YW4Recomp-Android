@@ -36,6 +36,6 @@ Output: `android/probe/out/yw4probe.apk` (arm64-v8a + x86_64) and plain executab
 | Device | Memory layout | GPU | GPU memory at a fixed address |
 |---|---|---|---|
 | Emulator (x86_64, 47-bit) | all fit | host GPU passed through, not meaningful | mremap works |
-| Xiaomi 2304FPN6DC, Snapdragon 8 Gen 2 / Adreno 740, 16 GB, 39-bit | 32 GiB at `0x70..` clashes (Android from ~`0x7772..`); 24 GiB trimmed and all lower windows fit | everything except host memory import (and the optional conditional rendering, memory budget) | none: mremap EINVAL, no dma-buf export, opaque fd export failed; cached coherent memory is as fast as normal memory for the CPU |
+| Xiaomi 2304FPN6DC, Snapdragon 8 Gen 2 / Adreno 740, 16 GB, 39-bit | 32 GiB at `0x70..` clashes (Android from ~`0x7772..`); 24 GiB trimmed and all lower windows fit | everything except host memory import (and the optional conditional rendering, memory budget) | v4: none. **v5.1: three ways work** (GPU round trip OK, no cache syncing needed, CPU read speed same as normal memory): AHardwareBuffer dma-buf fd mmapped at the address, AHardwareBuffer_lock mapping moved with mremap, opaque fd export (dedicated allocation) mmapped at the address. Moving the driver's own mapping still fails (EINVAL on `/dev/kgsl-3d0`). A 1 GiB AHardwareBuffer crashed the app: pools need splitting, size limit still to find |
 
 Emulator results say little: it has a 47-bit address space and uses the PC's GPU.
