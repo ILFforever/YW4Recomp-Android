@@ -149,7 +149,7 @@ JNIEXPORT jstring JNICALL Java_dev_yw4recomp_probe_Main_run(JNIEnv *env, jclass 
     probe("app process: screen open");
     gpu_probe();
     share_probe();
-    out("PROBE DONE (v4)");
+    out("PROBE DONE (v5)");
     out("VERDICT memory: today's layout %s | 24 GiB trimmed %s | moved lower %s", verdict_now ? "FITS" : "CLASHES",
         verdict_trim ? "FITS" : "CLASHES", verdict_low ? "FITS" : "CLASHES");
     if (gpu_missing_must) out("VERDICT GPU: missing %s", gpu_summary);

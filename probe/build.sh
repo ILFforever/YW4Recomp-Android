@@ -6,7 +6,7 @@ S="$LOCALAPPDATA/Android/Sdk"; T="$S/ndk/27.0.12077973/toolchains/llvm/prebuilt/
 export JAVA_HOME="C:/Program Files/Android/Android Studio/jbr"
 rm -rf out; mkdir -p out/lib/arm64-v8a out/lib/x86_64
 for abi in "arm64-v8a aarch64" "x86_64 x86_64"; do set -- $abi
-  "$T/clang.exe" --target=$2-linux-android26 -O2 -shared -fPIC probe.c gpu_probe.c vk_share.c -llog -lvulkan -o out/lib/$1/libyw4probe.so
+  "$T/clang.exe" --target=$2-linux-android26 -O2 -shared -fPIC probe.c gpu_probe.c vk_share.c -llog -lvulkan -lnativewindow -o out/lib/$1/libyw4probe.so
   "$T/clang.exe" --target=$2-linux-android26 -O2 -DPROBE_EXE probe.c -llog -o out/probe-$1
 done
 JAR="$S/platforms/android-35/android.jar"

@@ -63,7 +63,7 @@ public class Main extends Activity {
             am.getMemoryInfo(mi);
             String ram = String.format("RAM: %.1f GB total, %.1f GB free now, low-memory line %.1f GB",
                     mi.totalMem / 1e9, mi.availMem / 1e9, mi.threshold / 1e9);
-            String t = "YW4 Android probe v4\n" + verdict + "\n" + ram
+            String t = "YW4 Android probe v5\n" + verdict + "\n" + ram
                     + "\n" + Build.MANUFACTURER + " " + Build.MODEL + " ("
                     + (Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE) + "), Android "
                     + Build.VERSION.RELEASE + ", ABI " + Build.SUPPORTED_ABIS[0] + "\n\n" + body;
