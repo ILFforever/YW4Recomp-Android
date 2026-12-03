@@ -23,6 +23,8 @@
         android:debuggable="true"
         android:extractNativeLibs="true"
         android:largeHeap="true"
+        android:appCategory="game"
+        android:isGame="true"
         android:hardwareAccelerated="true"
         android:enableOnBackInvokedCallback="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">

@@ -15,6 +15,7 @@
 #include <android/log.h>
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,48 @@ static void log_to_logcat(void) {
     pthread_t t;
     pthread_create(&t, NULL, log_thread, NULL);
     pthread_detach(t);
+}
+
+/* Phone CPUs mix fast and slow cores (Snapdragon 8 Gen 2: three A510 at capacity 280, four at 855, one X3 at 1024).
+ * The game's busy threads (the guest's main thread, the GPU worker) placed on a slow core take three times as long.
+ * Keep this thread, and every thread made from it afterwards (they inherit it: the runtime and the game's threads),
+ * off the cores with less than half the fastest one's capacity. YW4_ALL_CORES=1: no change. */
+static void avoid_slow_cores(void) {
+    if (getenv("YW4_ALL_CORES") && atoi(getenv("YW4_ALL_CORES")) > 0) return;
+    long cap[64];
+    int n = 0;
+    long best = 0;
+    for (; n < 64; n++) {
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", n);
+        FILE *f = fopen(path, "r");
+        if (!f) {  /* no capacity file: the highest speed instead */
+            snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", n);
+            f = fopen(path, "r");
+        }
+        if (!f) break;
+        if (fscanf(f, "%ld", &cap[n]) != 1) cap[n] = 0;
+        fclose(f);
+        if (cap[n] > best) best = cap[n];
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int kept = 0;
+    char list[256] = "";
+    for (int i = 0; i < n; i++)
+        if (cap[i] * 2 >= best) {
+            CPU_SET(i, &set);
+            kept++;
+            snprintf(list + strlen(list), sizeof list - strlen(list), "%s%d", strlen(list) ? "," : "", i);
+        }
+    if (!kept || kept == n) {
+        fprintf(stderr, "yw4-android: cores: %d, all alike: no change\n", n);
+        return;
+    }
+    if (sched_setaffinity(0, sizeof set, &set) == 0)
+        fprintf(stderr, "yw4-android: cores: the game runs on %s (%d of %d: the slow ones left out)\n", list, kept, n);
+    else
+        fprintf(stderr, "yw4-android: cores: sched_setaffinity failed: %s\n", strerror(errno));
 }
 
 static int is_dir(const char *p) {
@@ -121,6 +164,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     }
     static char *args[5];
     args[0] = "yw4", args[1] = exefs, args[2] = romfs, args[3] = save, args[4] = NULL;
+    avoid_slow_cores();  /* last, so the threads the runtime makes from here inherit it */
     int rc = yw4_main(4, args);
     fprintf(stderr, "yw4-android: the runtime returned %d\n", rc);
     return rc;
