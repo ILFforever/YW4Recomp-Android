@@ -1,0 +1,66 @@
+From 492dfbcd8c41ee96b30ea33b38a09ce4e56610f4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 19:02:29 +0700
+Subject: [PATCH 8/8] Runtime: depth nudge on Android for the ground's G-buffer
+ program (Adreno shards on river banks)
+
+The game draws the same ground meshes in two passes and relies on equal depth to the bit; the Adreno 740 doesn't
+give it, and fs 5d11b7de's G-buffer pass showed through as flat green shards. A small depth bias on that program's
+draws (YW4_DEPTH_NUDGE, default 400 units on Android, off elsewhere; YW4_DEPTH_NUDGE_FS the programs) hides it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ runtime/src/gpu_draw.c | 37 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/runtime/src/gpu_draw.c b/runtime/src/gpu_draw.c
+index 54c3326..a98caeb 100644
+--- a/runtime/src/gpu_draw.c
++++ b/runtime/src/gpu_draw.c
+@@ -3043,6 +3043,43 @@ static inline int draw_layout(VkCommandBuffer cb, GpuState *s, const CmdRec *r,
+         edges = full ? 2 : 0;
+     }
+     gpu_dynamic_state(cb, s, depth, w, h);
++    /* Depth nudge (Android): these fragment programs' draws get a small depth bias away from the camera. The game draws
++     * the same ground meshes in two passes and relies on both getting the same depth to the bit; NVIDIA does, the
++     * Adreno 740 doesn't, and the first pass (fs 5d11b7de, G-buffer) then showed through as flat green shards on the
++     * river banks (2026-12-03; precise maths in the vertex programs did not help). YW4_DEPTH_NUDGE=<units> (default 400
++     * on Android, 0 = off; elsewhere off), YW4_DEPTH_NUDGE_FS=<hex key>[,...] the programs. */
++    {
++        static int read;
++        static float units;
++        static uint64_t keys[8];
++        static int nkeys;
++        if (!read) {
++            read = 1;
++            const char *e = getenv("YW4_DEPTH_NUDGE");
++#ifdef __ANDROID__
++            units = e ? (float)atof(e) : 400.0f;
++#else
++            units = e ? (float)atof(e) : 0.0f;
++#endif
++            const char *k = getenv("YW4_DEPTH_NUDGE_FS");
++            char buf[256];
++            snprintf(buf, sizeof buf, "%s", k ? k : "5d11b7de21f1e2f7");
++            for (char *t = strtok(buf, ", "); t && nkeys < 8; t = strtok(NULL, ", "))
++                keys[nkeys++] = strtoull(t, NULL, 16);
++            if (units != 0.0f)
++                fprintf(stderr, "yw4: gpu: depth nudge %g units on %d fragment program(s) (YW4_DEPTH_NUDGE)\n",
++                        (double)units, nkeys);
++        }
++        const Shader *fs = g->sh[ST_FRAG];
++        if (units != 0.0f && fs && depth != VK_FORMAT_UNDEFINED)
++            for (int i = 0; i < nkeys; i++)
++                if (fs->key == keys[i]) {
++                    vkCmdSetDepthBiasEnable(cb, VK_TRUE);
++                    vkCmdSetDepthBias(cb, units, 0.0f, 0.0f);
++                    gpu_dynamic_forget();  /* the next draw sets its own bias again */
++                    break;
++                }
++    }
+     if (bars) {  /* the sides black, then the picture in the middle */
+         uint32_t inner = gpu_scaled(ti->key.width, ti->scale_num, ti->scale_den), side = w > inner ? (w - inner) / 2 : 0;
+         VkClearAttachment ca = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = 0,
+-- 
+2.54.0.windows.1
+

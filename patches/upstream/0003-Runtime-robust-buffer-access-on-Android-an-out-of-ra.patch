@@ -1,7 +1,7 @@
-From 28c446c69a03ff430823172e600141450ef713d2 Mon Sep 17 00:00:00 2001
+From 44f4dac514c14ee138fa35f91314b5e218051d34 Mon Sep 17 00:00:00 2001
 From: ILFforever <hammymukura@gmail.com>
 Date: Thu, 3 Dec 2026 13:04:45 +0700
-Subject: [PATCH 3/7] Runtime: robust buffer access on Android (an out-of-range
+Subject: [PATCH 3/8] Runtime: robust buffer access on Android (an out-of-range
  read in the stages takeover hangs Adreno)
 
 On an Adreno 740 the GPU hung at the first 3D frame (present waits of ~10 s,

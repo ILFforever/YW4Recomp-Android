@@ -1,7 +1,7 @@
-From 8b24123c022f2bd2070ca0d6d581f67410a26998 Mon Sep 17 00:00:00 2001
+From 6212490d203063066a15b29a693211b7c4cfa635 Mon Sep 17 00:00:00 2001
 From: ILFforever <hammymukura@gmail.com>
 Date: Thu, 3 Dec 2026 12:42:01 +0700
-Subject: [PATCH 2/7] Runtime: draw path without host memory import (Android):
+Subject: [PATCH 2/8] Runtime: draw path without host memory import (Android):
  GPU memory mapped over the game's windows
 
 On GPUs without VK_EXT_external_memory_host (Android's drivers) the draw path

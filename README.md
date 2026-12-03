@@ -34,6 +34,6 @@ The game runs on an Android phone (Snapdragon 8 Gen 2, Adreno 740): it boots in 
 draws at 60 frames/s. Built with `app/build.sh`, game files copied with `app/push-data.sh`. The runtime changes are
 `patches/upstream/`. Touch controls, landscape and the FPS display work; in the house 30 fps (game 23 ms, GPU 27 ms).
 Our shadow pass no longer hangs the Adreno GPU outdoors (2026-12-03: 30 fps in the bamboo forest with our passes).
-Not done: a way for players to build their own APK; flat green shapes on the river banks in outdoor scenes (one of
-the game's ground shaders draws wrong on Adreno).
+The flat green shapes on the river banks are gone too (a small depth nudge on one ground program, patch 0008): the
+forest now looks as on PC. Not done: a way for players to build their own APK.
 

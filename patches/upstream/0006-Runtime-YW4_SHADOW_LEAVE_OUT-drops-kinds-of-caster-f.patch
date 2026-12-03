@@ -1,7 +1,7 @@
-From a59a5f2b6f191a1432cf424558b62fbba7e6e918 Mon Sep 17 00:00:00 2001
+From 5d444c74638a47bfefbdddc977b1ff1020d6eefe Mon Sep 17 00:00:00 2001
 From: ILFforever <hammymukura@gmail.com>
 Date: Thu, 3 Dec 2026 15:41:03 +0700
-Subject: [PATCH 6/7] Runtime: YW4_SHADOW_LEAVE_OUT drops kinds of caster from
+Subject: [PATCH 6/8] Runtime: YW4_SHADOW_LEAVE_OUT drops kinds of caster from
  our shadow pass; per-kind counts in the skip log
 
 For the Adreno 740 hang with our shadow pass outdoors (work/tasks/stages-out-of-range-read.md): one
@@ -15,10 +15,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 42 insertions(+)
 
 diff --git a/docs/debugging.md b/docs/debugging.md
-index a67fc7e..e3aaab5 100644
+index 7be8b81..6f2b34b 100644
 --- a/docs/debugging.md
 +++ b/docs/debugging.md
-@@ -73,6 +73,7 @@ line then says WARNING.
+@@ -74,6 +74,7 @@ line then says WARNING.
  | `YW4_SHADOW_REFRESH=<frames>` | Tests (default 0, off): after a stretch without shadow layers (a menu), the game draws every shadow caster itself for this many frames, as from 2026-11-03 until the cause was found: the cut-out casters' sampler id named a slot of the game's sampler ring that the menu had refilled (now the sampler settings are learned with the caster). The log says which frames (`shadows: refresh after a N-frame gap`) |
  | `YW4_SHADOW_KEEP_SAMPLER=0` | Tests: cut-out shadow casters read their texture with the sampler the handle's slot names at draw time, not the settings learned from the game's draw (the old behaviour: leaves and grass alpha-tested away for ~20 frames after closing a menu) |
  | `YW4_SHADOW_HANDLE_LOG=1` `YW4_SHADOW_SKIP_LOG=<from>-<to>` `YW4_SHADOW_NO_ALPHA=1` | Shadow diagnostics: a game draw teaching a cut-out caster another texture handle (frame, object, old and new handle); per layer in those GPU frames, our draws and the ones skipped by reason, with the first cut-out draw's sampler; cut-out casters drawn solid (no alpha test), to tell a wrong shape from a wrong alpha read |
